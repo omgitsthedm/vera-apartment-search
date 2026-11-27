@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from workflow_support import ensure_dir, read_json, utc_now_iso, utc_stamp, write_json, write_text
 
 from config.paths import VERA_ROOT as ROOT, CONFIG_DIR as CONFIG_ROOT, LOG_DIR as LOG_ROOT, LEGACY_STATE_DIR as STATE_ROOT, RAW_DIR
-from config.nta_lookup import BOROUGH_CODE_TO_NAME, borough_of, target_boroughs
+from config.nta_lookup import BOROUGH_CODE_TO_NAME, borough_of, jersey_town_at, target_boroughs
 from config.stage_tracker import write_stage_start, write_stage_end, get_run_id
 from config.anomaly_detector import check_source_anomalies
 from config.source_reliability import record_source_run
@@ -134,6 +134,10 @@ BOROUGH_NAME_TO_SITE = {
     "queens": "que",
     "bronx": "brx",
     "staten island": "stn",
+    # Craigslist files all of North Jersey under one sub-area. Only postings
+    # whose map pin sits in a covered shore town are kept (see the post-fetch
+    # filter in discover_craigslist_live).
+    "new jersey": "jsy",
 }
 
 BOROUGH_SITE_TO_NAME = {
@@ -142,6 +146,7 @@ BOROUGH_SITE_TO_NAME = {
     "que": "Queens",
     "brx": "Bronx",
     "stn": "Staten Island",
+    "jsy": "New Jersey",
 }
 
 PHONE_RE = re.compile(r"\b(?:\+?1[-.\s]?)?(?:\(?([0-9]{3})\)?[-.\s]?([0-9]{3})[-.\s]?([0-9]{4}))\b")
@@ -330,7 +335,7 @@ def extract_ld_posting_data(page: str) -> dict[str, Any]:
 def borough_from_craigslist_url(url: str) -> str | None:
     # Restrict to real borough codes: sapi-era detail URLs omit the subarea segment,
     # and a generic 3-letter match would wrongly capture the "apa" category segment.
-    match = re.search(r"newyork\.craigslist\.org/(mnh|brk|que|brx|stn)/", url)
+    match = re.search(r"newyork\.craigslist\.org/(mnh|brk|que|brx|stn|jsy)/", url)
     if not match:
         return None
     return BOROUGH_SITE_TO_NAME.get(match.group(1))
@@ -344,7 +349,7 @@ def listing_id_from_url(url: str) -> str | None:
 # 2026-07-28: craigslist detail pages moved to www.craigslist.org/view/d/<slug>/<opaque-id>.
 # The opaque id is not the posting id and the URL carries no borough subarea, but the page's
 # ld_breadcrumb_data still links craigslist.org/area/newyork and craigslist.org/subarea/<code>.
-CRAIGSLIST_SUBAREA_RE = re.compile(r"craigslist\.org/(?:search/)?subarea/(mnh|brk|que|brx|stn)\b")
+CRAIGSLIST_SUBAREA_RE = re.compile(r"craigslist\.org/(?:search/)?subarea/(mnh|brk|que|brx|stn|jsy)\b")
 CRAIGSLIST_VIEW_SLUG_RE = re.compile(r"craigslist\.org/view/d/([^/]+)/")
 
 
@@ -436,7 +441,14 @@ def build_craigslist_searches(source: dict[str, Any], preferences: dict[str, Any
 
     So the budget is now allocated rather than divided: most of it to the
     boroughs the targets actually live in, with a real but small sample of
-    Queens and the Bronx. Staten Island is not part of VERA's public scope.
+    everywhere else in the public coverage.
+
+    2026-11-27: the public coverage is now all five boroughs plus the New
+    Jersey towns facing Manhattan, so Staten Island (stn) and New Jersey (jsy)
+    join Queens and the Bronx as wide-net feeds. Both are small feeds (about
+    twenty studio/1BR posts under the rent cap when measured), and the Jersey
+    one covers all of North Jersey, so most of its sample is discarded by the
+    shore-town filter after the detail fetch.
     """
     query_terms = list(source.get("query_terms") or preferences.get("neighborhoods") or [])
     max_rent = effective_max_rent(source, preferences)
@@ -456,7 +468,10 @@ def build_craigslist_searches(source: dict[str, Any], preferences: dict[str, Any
     # is a product promise, and a borough sampled thinly still shows up
     # honestly on the Market page.
     per_target = int(budget * 0.85 / len(in_target)) if in_target else 0
-    per_wide = max(8, int(budget * 0.15 / len(wide_only))) if wide_only else 0
+    # The floor is what Queens and the Bronx each received when they were the
+    # only two wide feeds (15% of 250, halved). Adding Staten Island and New
+    # Jersey must not quietly halve their sample again.
+    per_wide = max(18, int(budget * 0.15 / len(wide_only))) if wide_only else 0
 
     searches: list[dict[str, str]] = []
     for term in query_terms:
@@ -1225,6 +1240,7 @@ def discover_craigslist_live(
     cache_hits = 0
     fresh_fetches = 0
     off_canonical = 0
+    off_shore = 0
     query_summaries: list[dict[str, Any]] = []
 
     for search in searches:
@@ -1254,7 +1270,7 @@ def discover_craigslist_live(
             if not listing_id:
                 continue
 
-            borough_code_match = re.search(r"newyork\.craigslist\.org/(mnh|brk|que|brx|stn)/", url)
+            borough_code_match = re.search(r"newyork\.craigslist\.org/(mnh|brk|que|brx|stn|jsy)/", url)
             borough_code = borough_code_match.group(1) if borough_code_match else None
             if allowed_codes and borough_code and borough_code not in allowed_codes:
                 continue
@@ -1309,6 +1325,16 @@ def discover_craigslist_live(
             record_code = BOROUGH_NAME_TO_SITE.get(str(record.get("borough") or "").strip().lower())
             if allowed_codes and record_code and record_code not in allowed_codes:
                 continue
+            if record_code == "jsy":
+                # The New Jersey sub-area runs from Bayonne to the Ramapos. The
+                # coverage is nine towns on the Hudson, decided by the posting's
+                # own map pin against each town's boundary. No pin, no admission:
+                # a New Jersey posting cannot be placed by its text alone.
+                town = jersey_town_at(record.get("lat"), record.get("lon"))
+                if not town:
+                    off_shore += 1
+                    continue
+                record["neighborhood_hint"] = town
 
             lowered_blob = f"{record.get('title', '')} {record.get('body', '')}".lower()
             price = record.get("price")
@@ -1330,6 +1356,11 @@ def discover_craigslist_live(
         )
         log_lines.append(f"{source_name}: query '{query_label}' kept {kept_for_query} listings")
 
+    if off_shore:
+        log_lines.append(
+            f"{source_name}: {off_shore} New Jersey listings dropped: outside the covered shore towns "
+            "or posted without a map pin"
+        )
     if off_canonical:
         log_lines.append(
             f"{source_name}: WARNING {off_canonical} listings dropped with an unresolved "

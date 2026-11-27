@@ -168,8 +168,8 @@ def test_source_urls_reject_encoded_contact_channels_and_credentials() -> None:
               and any("pool[0].image_urls" in problem for problem in problems), str(problems))
 
 
-def test_four_borough_public_scope() -> None:
-    print("\nthe four-borough public scope:")
+def test_public_coverage_scope() -> None:
+    print("\nthe public coverage: five boroughs and the Jersey shore:")
     # Coordinates are authoritative, even when a source's borough label says
     # something else. No-coordinate records need an explicit allowed borough.
     coordinate_manhattan = listing(
@@ -189,10 +189,28 @@ def test_four_borough_public_scope() -> None:
         latitude=40.8448, longitude=-73.8648,
     )
     declared_queens = listing(listing_uid="declared-queens", borough="Queens")
+    # Staten Island joined the coverage on 2026-11-27. Its pin wins over the
+    # wrong label exactly as every other borough's does.
     staten_island = listing(
         listing_uid="staten-island", borough="Brooklyn",
         latitude=40.5795, longitude=-74.1502,
     )
+    declared_staten_island = listing(listing_uid="declared-staten-island", borough="Staten Island")
+    # The Jersey shore: admitted by map pin only, published as "New Jersey"
+    # with the town as its neighbourhood.
+    hoboken = listing(
+        listing_uid="hoboken", borough="New Jersey", neighborhood="hudson county",
+        latitude=40.7390, longitude=-74.0304,
+    )
+    fort_lee = listing(
+        listing_uid="fort-lee", borough="Unknown", neighborhood="Fort Lee",
+        latitude=40.8509, longitude=-73.9701,
+    )
+    newark = listing(
+        listing_uid="newark", borough="New Jersey", neighborhood="Newark",
+        latitude=40.7357, longitude=-74.1724,
+    )
+    declared_jersey = listing(listing_uid="declared-jersey", borough="New Jersey", neighborhood="Hoboken")
     unresolved_coordinates = listing(
         listing_uid="outside-polygons", borough="Manhattan",
         latitude=40.7000, longitude=-74.0000,
@@ -200,7 +218,8 @@ def test_four_borough_public_scope() -> None:
     unknown_without_coordinates = listing(listing_uid="unknown", borough=None)
     candidates = [
         coordinate_manhattan, coordinate_brooklyn, coordinate_queens,
-        coordinate_bronx, declared_queens, staten_island, unresolved_coordinates,
+        coordinate_bronx, declared_queens, staten_island, declared_staten_island,
+        hoboken, fort_lee, newark, declared_jersey, unresolved_coordinates,
         unknown_without_coordinates,
     ]
     hunt = {
@@ -216,23 +235,39 @@ def test_four_borough_public_scope() -> None:
     pub = PL.build_public_payload(hunt, extras={"pool": candidates})
     expected = {
         "coordinate-manhattan", "coordinate-brooklyn", "coordinate-queens",
-        "coordinate-bronx", "declared-queens",
+        "coordinate-bronx", "declared-queens", "staten-island",
+        "declared-staten-island", "hoboken", "fort-lee",
     }
     rows = [pub["pool"], pub["shortlist"], pub["manual_review"]]
     rows.extend(pub["daily_changes"][key] for key in ("new_listings", "price_changes", "gone_listings"))
     surface_ids = [{item["listing_uid"] for item in group} for group in rows]
-    check("every public listing surface is four-borough scoped",
+    check("every public listing surface holds exactly the covered listings",
           all(ids == expected for ids in surface_ids), str(surface_ids))
-    manhattan = next(item for item in pub["pool"] if item["listing_uid"] == "coordinate-manhattan")
-    check("coordinates override a conflicting source borough", manhattan.get("borough") == "Manhattan")
+    by_uid = {item["listing_uid"]: item for item in pub["pool"]}
+    check("coordinates override a conflicting source borough",
+          by_uid["coordinate-manhattan"].get("borough") == "Manhattan")
+    check("a Staten Island pin publishes as Staten Island, whatever the label said",
+          by_uid["staten-island"].get("borough") == "Staten Island")
     check("a no-coordinate allowed borough remains publishable",
-          any(item["listing_uid"] == "declared-queens" and item.get("borough") == "Queens" for item in pub["pool"]))
+          by_uid["declared-queens"].get("borough") == "Queens"
+          and by_uid["declared-staten-island"].get("borough") == "Staten Island")
+    check("a Jersey shore pin publishes as New Jersey with its town as the neighborhood",
+          by_uid["hoboken"].get("borough") == "New Jersey" and by_uid["hoboken"].get("neighborhood") == "Hoboken"
+          and by_uid["fort-lee"].get("borough") == "New Jersey" and by_uid["fort-lee"].get("neighborhood") == "Fort Lee",
+          str({k: (by_uid[k].get("borough"), by_uid[k].get("neighborhood")) for k in ("hoboken", "fort-lee")}))
+    check("New Jersey outside the shore towns never publishes", "newark" not in by_uid)
+    check("New Jersey is never admitted on a label alone", "declared-jersey" not in by_uid)
     check("the completed scoped payload passes the independent audit", PL.audit_public_payload(pub) == [])
 
     injected = json.loads(json.dumps(pub))
-    injected["pool"].append(PL.sanitize_listing(staten_island))
-    check("the audit rejects an injected out-of-scope listing",
-          any("four-borough public scope" in problem for problem in PL.audit_public_payload(injected)))
+    injected["pool"].append(PL.sanitize_listing(newark))
+    check("the audit rejects an injected out-of-coverage listing",
+          any("public coverage" in problem for problem in PL.audit_public_payload(injected)))
+    mislabelled = json.loads(json.dumps(pub))
+    next(item for item in mislabelled["pool"] if item["listing_uid"] == "hoboken")["borough"] = "Manhattan"
+    check("the audit rejects a New Jersey pin labelled as a New York borough",
+          any("must match coordinate-resolved public borough New Jersey" in problem
+              for problem in PL.audit_public_payload(mislabelled)))
 
 
 def test_a_section_nobody_sanitized() -> None:
@@ -524,7 +559,7 @@ if __name__ == "__main__":
     test_sensitive_display_titles_are_suppressed_before_the_audit()
     test_source_identifiers_and_urls_keep_bare_decimal_ids()
     test_source_urls_reject_encoded_contact_channels_and_credentials()
-    test_four_borough_public_scope()
+    test_public_coverage_scope()
     test_a_section_nobody_sanitized()
     test_watchlist_accusations_are_neutralized()
     test_owner_only_and_watchlist_sections()

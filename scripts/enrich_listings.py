@@ -300,7 +300,7 @@ def load_deduped_rows() -> list[dict[str, Any]]:
     return read_json(path, default=[])
 
 
-from config.nta_lookup import in_target_area, neighborhood_matches
+from config.nta_lookup import in_target_area, is_jersey_listing, neighborhood_matches
 
 
 def evaluate_hard_filters(listing: dict[str, Any], preferences: dict[str, Any]) -> tuple[bool, list[str]]:
@@ -623,6 +623,14 @@ def rent_stabilization_signal(
     reference: dict[str, Any] | None,
     listing: dict[str, Any] | None = None,
 ) -> tuple[str, str, str]:
+    if listing and is_jersey_listing(listing):
+        # Rent stabilization is New York law. Across the river the question is
+        # the town's own rent control ordinance, which no feed here can answer.
+        return (
+            "unclear", "low",
+            "New Jersey listing: New York rent stabilization does not apply. "
+            "Ask the town's rent control office whether this unit is covered.",
+        )
     if not reference:
         return "unclear", "low", "No public-record match yet."
     if reference.get("rent_stabilized_reference_hit"):
@@ -753,7 +761,10 @@ def verify_before_applying(listing: dict[str, Any], reference: dict[str, Any] | 
     ]
     if record_status != "matched_public_records":
         checklist.append("Verify the full street address independently before sharing personal information.")
-    if listing.get("rent_stabilized_signal") in ("possible", "likely"):
+    if is_jersey_listing(listing):
+        checklist.append("Ask the town's rent control office whether the unit is covered and what its legal rent is.")
+        checklist.append("Ask for the landlord's New Jersey registration statement, which names the owner.")
+    elif listing.get("rent_stabilized_signal") in ("possible", "likely"):
         checklist.append("Ask for the rent history and whether the unit is rent stabilized.")
     if float(listing.get("heat_hot_water_complaints_3y") or 0) > 0:
         checklist.append("Ask about the building's heat and hot-water complaint history.")

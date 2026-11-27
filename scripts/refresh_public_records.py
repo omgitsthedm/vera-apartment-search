@@ -15,6 +15,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from config.nta_lookup import is_jersey_listing
 from config.paths import (VERA_ROOT as ROOT, DEDUPED_DIR as DEDUPED_ROOT, LOG_DIR as LOG_ROOT,
     REFERENCE_DIR as REFERENCE_ROOT, LEGACY_STATE_DIR as STATE_ROOT)
 
@@ -224,6 +225,17 @@ def geosearch_lookup(listing: dict[str, Any]) -> dict[str, Any]:
     The coordinates are still used, for the thing they are accurate enough
     for: resolving the neighbourhood (config/nta_lookup.py).
     """
+    # NYC GeoSearch only knows New York City. Handed "221 Washington St,
+    # Hoboken" it returns its nearest New York guess with full confidence, and
+    # that building's violations would then be published as this one's. New
+    # Jersey publishes no equivalent open record, so the honest answer for a
+    # New Jersey listing is no building record at all.
+    if is_jersey_listing(listing):
+        return {
+            "query_text": "",
+            "lookup_status": "no_match",
+            "match_type": "not_applicable_new_jersey",
+        }
     address = listing.get("address_normalized") or listing.get("address_raw")
     neighborhood = listing.get("neighborhood")
     borough = listing.get("borough") or infer_borough(neighborhood, listing.get("zip"))
@@ -678,7 +690,12 @@ def refresh_record(listing: dict[str, Any], cache: dict[str, Any]) -> dict[str, 
             "lookup_refreshed_at": utc_now_iso(),
             "parser_version": PARSER_VERSION,
             "geosearch_query": geo.get("query_text"),
-            "notes": "GeoSearch could not confidently resolve the listing address.",
+            "notes": (
+                "New Jersey listing: New York City building records do not apply, "
+                "and New Jersey publishes no equivalent open record."
+                if geo.get("match_type") == "not_applicable_new_jersey"
+                else "GeoSearch could not confidently resolve the listing address."
+            ),
         }
     else:
         reference = live_reference_from_sources(listing, geo)

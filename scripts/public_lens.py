@@ -38,7 +38,7 @@ ENGINE_ROOT = Path(__file__).resolve().parents[1]
 if str(ENGINE_ROOT) not in sys.path:
     sys.path.insert(0, str(ENGINE_ROOT))
 
-from config.nta_lookup import borough_at  # noqa: E402
+from config.nta_lookup import JERSEY_LABEL, borough_at, jersey_town_at  # noqa: E402
 
 # ── Public schema and sensitive-data guard ────────────────────────────
 #
@@ -133,22 +133,29 @@ PUBLIC_STATE_BUCKET_FIELDS = frozenset({
     "parse_failed", "shortlisted",
 })
 
-# VERA's public demo is deliberately bounded to the four boroughs in its
-# current product scope. This is a publication rule, not a private-search
-# criterion: private runs can retain records for audit and source-health work,
-# but no other geography may reach the browser contract.
+# VERA's public coverage is all five boroughs plus the New Jersey towns facing
+# Manhattan (David, 2026-11-27; it was four boroughs before). This is a
+# publication rule, not a private-search criterion: private runs can retain
+# records for audit and source-health work, but no other geography may reach
+# the browser contract.
 PUBLIC_BOROUGH_NAMES = {
     "M": "Manhattan",
     "B": "Brooklyn",
     "Q": "Queens",
     "X": "Bronx",
+    "S": "Staten Island",
 }
+# A New Jersey listing carries the state in the borough field and its town in
+# the neighbourhood field. The apps key their New Jersey handling off this
+# exact label, so it must not vary.
+PUBLIC_JERSEY_LABEL = JERSEY_LABEL
 PUBLIC_BOROUGH_ALIASES = {
     "manhattan": "Manhattan",
     "brooklyn": "Brooklyn",
     "queens": "Queens",
     "bronx": "Bronx",
     "the bronx": "Bronx",
+    "staten island": "Staten Island",
 }
 
 # A count is a public aggregate, not a contact channel. Keep this exception
@@ -173,10 +180,12 @@ def public_borough_for_listing(entry: Any) -> tuple[str | None, str | None]:
     """Return the public borough, or a reason the listing cannot be public.
 
     Coordinates win over a source label whenever they resolve through NYC's
-    NTA polygons. A coordinate pair outside those polygons is not guessed at,
-    and a listing with no coordinates needs an explicit four-borough label.
+    NTA polygons, or inside one of the covered New Jersey towns. A coordinate
+    pair outside both is not guessed at, and a listing with no coordinates
+    needs an explicit borough label. New Jersey is never admitted on a label
+    alone: without a pin there is no way to tell Hoboken from Newark.
     This keeps the public map and every listing surface inside VERA's stated
-    Manhattan/Brooklyn/Queens/Bronx boundary.
+    coverage: the five boroughs and the Jersey shore towns.
     """
     if not isinstance(entry, dict):
         return None, "listing is not an object"
@@ -196,8 +205,10 @@ def public_borough_for_listing(entry: Any) -> tuple[str | None, str | None]:
             return None, "coordinates are incomplete or invalid"
         borough_code = borough_at(latitude, longitude)
         borough = PUBLIC_BOROUGH_NAMES.get(str(borough_code or ""))
+        if borough is None and jersey_town_at(latitude, longitude):
+            borough = PUBLIC_JERSEY_LABEL
         if borough is None:
-            return None, "coordinates do not resolve inside the four-borough scope"
+            return None, "coordinates do not resolve inside the public coverage"
         return borough, None
 
     declared = re.sub(r"\s+", " ", str(entry.get("borough") or "").strip().lower())
@@ -214,11 +225,16 @@ def scope_public_listing(entry: Any) -> dict[str, Any] | None:
         return None
     scoped = dict(entry)
     scoped["borough"] = borough
+    if borough == PUBLIC_JERSEY_LABEL:
+        # The town is the only place name a New Jersey listing has.
+        town = jersey_town_at(entry.get("latitude"), entry.get("longitude"))
+        if town and "neighborhood" in scoped:
+            scoped["neighborhood"] = town
     return scoped
 
 
 def scope_public_listings(entries: Any) -> list[dict[str, Any]]:
-    """Keep only listings that meet the four-borough public contract."""
+    """Keep only listings that meet the public coverage contract."""
     if not isinstance(entries, list):
         return []
     scoped: list[dict[str, Any]] = []
@@ -986,7 +1002,7 @@ def audit_public_payload(public: Any) -> list[str]:
                     problems.append(f"{item_path}.image_urls — must contain only absolute http(s) URLs")
             public_borough, scope_reason = public_borough_for_listing(item)
             if public_borough is None:
-                problems.append(f"{item_path} — outside VERA's four-borough public scope: {scope_reason}")
+                problems.append(f"{item_path} — outside VERA's public coverage: {scope_reason}")
             elif item.get("borough") != public_borough:
                 problems.append(
                     f"{item_path}.borough — must match coordinate-resolved public borough {public_borough}"

@@ -12,7 +12,11 @@ VERA has one public home at [littlefightnyc.com/vera](https://littlefightnyc.com
 
 This reference is for an AI agent or human operator taking over VERA across repositories. VERA is David's Little Fight NYC product and public software demo, not a client project. It discovers and ranks New York City apartment listings, explains its evidence, and never contacts landlords or submits applications.
 
-The public Atlas scope is Manhattan, Brooklyn, Queens, and the Bronx, centered near downtown Manhattan. It excludes Staten Island, New Jersey, Nassau, and Suffolk from the browser product. Do not widen that product geography without David's approval.
+The public scope is all five boroughs plus the nine New Jersey towns that face Manhattan across the Hudson: Jersey City, Hoboken, Weehawken, Union City, West New York, Guttenberg, North Bergen, Edgewater, and Fort Lee. David approved this widening on 2026-11-27; before that the scope was Manhattan, Brooklyn, Queens, and the Bronx. It still excludes the rest of New Jersey, Nassau, and Suffolk. Do not widen that product geography further without David's approval.
+
+The widening is a change to what is admitted and published, not to who can be recommended. The private target-neighborhood list in `configs/user_preferences.json` is unchanged, so a Staten Island or New Jersey listing is published as part of the whole market and is not eligible for the daily drop. New Jersey listings also carry no building record: NYC GeoSearch and HPD stop at the river and New Jersey publishes no equivalent open record. The engine never sends a New Jersey address to NYC GeoSearch (`is_jersey_listing` in `config/nta_lookup.py`).
+
+The website's browser-side check still admits only the original four boroughs to its Atlas (`ATLAS_BOROUGH_CODES` in `vera-geo.js`) and applies New York money and law text to every listing. Update the website before or with the engine change, or New Jersey rows will reach the site's other views framed in New York terms.
 
 VERA must add no dedicated hosting bill. Its public app shares Little Fight NYC's existing Netlify property, and its sanitized feed uses the public engine repository's GitHub Actions allowance.
 
@@ -138,7 +142,7 @@ The website repair includes:
 - Application and CSS query version `v61` and Progressive Web App shell cache
   `vera-shell-v14`; the map remains `v60`
 
-The engine repair is `4ab12e8c845848854518f2b10f42a22952dc0c3e`, the merge of the four-borough public-scope change. `scripts/public_lens.py` is the canonical geography authority for the public payload. New York City Neighborhood Tabulation Area polygons resolve a valid coordinate pair before a source borough label. A listing outside Manhattan, Brooklyn, Queens, or the Bronx, with invalid or incomplete coordinates, or without an approved borough when it has no coordinates, cannot reach any public listing surface. The lens then writes the resolved borough back to the sanitized record, and `audit_public_payload()` rejects a mismatch.
+The engine repair is `4ab12e8c845848854518f2b10f42a22952dc0c3e`, the merge of the four-borough public-scope change. `scripts/public_lens.py` is the canonical geography authority for the public payload. New York City Neighborhood Tabulation Area polygons resolve a valid coordinate pair before a source borough label. A listing outside the public scope (as of 2026-11-27: the five boroughs, or a covered New Jersey town resolved from its coordinates through `config/geo/nj_shore_towns.json`), with invalid or incomplete coordinates, or without an approved borough when it has no coordinates, cannot reach any public listing surface. New Jersey is never admitted on a label alone. The lens then writes the resolved borough back to the sanitized record, and `audit_public_payload()` rejects a mismatch.
 
 The browser checks this contract again before rendering Atlas. This second check protects visitors from stale or malformed feed data. It does not replace the engine lens or permit the browser to access private data.
 

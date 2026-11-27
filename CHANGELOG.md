@@ -9,6 +9,44 @@ Component prefixes: **engine** · **dashboard** · **site** (littlefightnyc.com)
 
 ---
 
+## 1.5.0 — 2026-11-27 · "Both Banks"
+
+The public coverage grows from four boroughs to all five, plus the nine New
+Jersey towns that face Manhattan: Jersey City, Hoboken, Weehawken, Union City,
+West New York, Guttenberg, North Bergen, Edgewater, and Fort Lee. Approved by
+David on 2026-11-27. Who can be recommended does not change: the private
+target-neighborhood list is untouched.
+
+### engine
+- Craigslist discovery adds the Staten Island (`stn`) and New Jersey (`jsy`)
+  sub-area feeds. Both are sampled like Queens and the Bronx. The wide-net
+  floor rises from 8 to 18 results per feed so that two new feeds do not halve
+  the Queens and Bronx sample; the daily result budget goes from about 250 to
+  about 284.
+- The New Jersey feed covers all of North Jersey, so a posting is kept only
+  when its own map pin sits inside a covered town. Town boundaries are
+  vendored at `config/geo/nj_shore_towns.json` (NJ Office of GIS municipal
+  boundaries, ~22 m) and rebuilt by `scripts/build_nj_shore_polygons.py`.
+- `config/nta_lookup.py` gains `jersey_town_at()` and `is_jersey_listing()`.
+  The towns are kept out of the NTA set on purpose, so "Union City" can never
+  match the target "Union Square" or widen the target boroughs.
+- A New Jersey listing is named for its town and published with borough
+  "New Jersey". `scripts/public_lens.py` admits it by coordinates only, and
+  the payload audit rejects New Jersey outside the nine towns.
+- New York machinery stays in New York. A New Jersey address is never sent to
+  NYC GeoSearch, which would answer with its nearest New York building. New
+  Jersey listings get no rent-stabilization signal, and their checklist asks
+  about the town's rent control office and the landlord's New Jersey
+  registration statement instead.
+- New `tests/test_coverage_scope.py`, added to CI. `tests/test_public_lens.py`
+  and `tests/test_source_honesty.py` now state the new coverage.
+
+### site
+- Not changed here. The website's Atlas still admits four boroughs and its
+  money and law text is New York only. See `VERA-HANDOFF.md`.
+
+---
+
 ## 1.4.0 — 2026-08-08 · "One Public Home"
 
 VERA is now one Little Fight NYC demo product in public, with a separate
