@@ -39,6 +39,7 @@ if str(ENGINE_ROOT) not in sys.path:
     sys.path.insert(0, str(ENGINE_ROOT))
 
 from config.nta_lookup import JERSEY_LABEL, borough_at, jersey_town_at  # noqa: E402
+from config.record_identity import MORE_RECORD_FIELDS  # noqa: E402
 
 # ── Public schema and sensitive-data guard ────────────────────────────
 #
@@ -53,6 +54,12 @@ PUBLIC_TOP_LEVEL_FIELDS = frozenset({
 })
 
 PUBLIC_LISTING_FIELDS = frozenset({
+    # More on the record (config/record_identity.MORE_RECORD_FIELDS): public city records, never scored.
+    "evictions_3y", "bedbug_filing_infested_units", "bedbug_filing_date",
+    "rodent_inspection_result", "rodent_inspection_date",
+    "elevator_violations_open", "boiler_violations_open", "lead_violations_open",
+    "tax_lien_list_month", "tax_lien_list_cycle", "tax_lien_water_only",
+    "aep_status", "aep_since", "conh_listed",
     "address_confidence", "address_normalized", "address_raw", "ai_enriched",
     "ai_photo_probability", "ai_photo_suspect", "amenities", "baths", "bbl",
     "bedbug_reports_3y", "beds", "bin", "borough", "borough_inferred",
@@ -61,7 +68,7 @@ PUBLIC_LISTING_FIELDS = frozenset({
     "contact_reuse_count", "court_signal", "days_seen", "desc_clone_of",
     "dishwasher", "dob_risk_score", "duplicate_cluster_id", "duplicate_count",
     "estimated_move_in_cash", "fee_status", "first_seen_at", "furnished_flag",
-    "heat_hot_water_complaints_3y", "hpd_open_violations", "hpd_risk_score", "illegal_demands",
+    "heat_hot_water_complaints_3y", "hpd_open_violations", "hpd_complaints_3y", "owner_source", "hpd_risk_score", "illegal_demands",
     "image_count", "image_urls", "landlord_portfolio", "landlord_reason_summary",
     "last_seen_at", "latitude", "laundry", "lease_takeover",
     "likely_independent_landlord_score", "likely_landlord_type",
@@ -75,7 +82,7 @@ PUBLIC_LISTING_FIELDS = frozenset({
     "owner_read", "owner_type", "pet_policy", "photo_clone_suspect",
     "photo_declares_ai", "possible_rent_control_candidate", "price_history",
     "promotion_tier", "public_record_id", "public_record_lookup_source",
-    "public_record_lookup_status", "public_record_notes", "qualification_passed",
+    "record_evidence_version", "public_record_lookup_status", "public_record_notes", "qualification_passed",
     "recommendation", "record_link_confidence", "registration_signal", "relist_suspect",
     "rent", "rent_stabilized_confidence", "rent_stabilized_notes",
     "rent_stabilized_signal", "room_share_flag", "scam_cues_found",
@@ -466,6 +473,15 @@ def sanitize_listing(entry: Any) -> dict[str, Any]:
         value = _listing_value(key, entry[key])
         if value is not None:
             result[key] = value
+    if entry.get("record_evidence_version") != 2 or entry.get("public_record_lookup_status") != "matched":
+        for key in ("record_evidence_version", "hpd_complaints_3y", "owner_source", "hpd_risk_score", "dob_risk_score", "hpd_open_violations",
+                    "serious_open_violations", "serious_violations_3y", "heat_hot_water_complaints_3y",
+                    "bedbug_reports_3y", "litigation_count_3y", *MORE_RECORD_FIELDS):
+            result.pop(key, None)
+        if str(result.get("verification_status", "")).startswith(("matched", "verified")):
+            result["verification_status"] = "partial_address_only"
+    elif entry.get("heat_hot_water_complaints_3y") is None or entry.get("bedbug_reports_3y") is None:
+        result.pop("hpd_risk_score", None)
     return result
 
 
@@ -837,6 +853,11 @@ def maintain_archive(public: dict[str, Any], data_root: Path | str) -> dict[str,
     def full_fit(l: dict) -> bool:
         rec = str(l.get("recommendation") or "").lower()
         if rec not in ("pursue", "pursue cautiously"):
+            return False
+        if l.get("listing_confidence_band") == "low":
+            return False
+        if str(l.get("borough", "")).lower() != "new jersey" and (l.get("record_evidence_version") != 2 or
+                l.get("hpd_risk_score") is None or l.get("dob_risk_score") is None):
             return False
         conf = l.get("listing_confidence_score")
         rent = l.get("rent")

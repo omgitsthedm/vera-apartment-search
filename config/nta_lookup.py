@@ -334,3 +334,64 @@ def is_jersey_listing(listing: dict[str, Any]) -> bool:
             return True
     return False
 
+
+# ---------------------------------------------------------------------------
+# Who gets judged.
+#
+# The private target list (preferences["neighborhoods"]) used to do two jobs:
+# it said where David himself is hunting, AND it was the gate every listing
+# had to pass before the engine would look up its building or recommend it.
+# That was fine for one hunter. For a public product that covers five boroughs
+# it means a Bronx or Staten Island apartment is skipped unread, however good.
+#
+# preferences["evaluation_scope"] separates the two jobs:
+#   "neighborhoods" (or absent)  only the private target list is judged
+#   "coverage"                   everything inside the public coverage is judged
+# The private list keeps its other jobs either way: it still earns the
+# search-fit points in scoring, still steers the discovery budget, and still
+# decides which listings David's own alerts mention.
+# ---------------------------------------------------------------------------
+
+COVERAGE_BOROUGH_CODES = frozenset({"M", "B", "Q", "X", "S"})
+COVERAGE_BOROUGH_WORDS = frozenset({"manhattan", "brooklyn", "queens", "bronx", "the bronx", "staten island"})
+
+
+def evaluates_whole_coverage(preferences: dict[str, Any] | None) -> bool:
+    return str((preferences or {}).get("evaluation_scope") or "").strip().lower() == "coverage"
+
+
+def in_coverage(listing: dict[str, Any]) -> bool:
+    """Inside the public coverage: the five boroughs or a covered Jersey town.
+
+    A map pin decides when there is one. Without a pin a listing needs an
+    explicit New York borough label; New Jersey is never admitted on a label
+    alone, because a label cannot tell Hoboken from Newark.
+    """
+    if not isinstance(listing, dict):
+        return False
+    lat = listing.get("latitude", listing.get("lat"))
+    lon = listing.get("longitude", listing.get("lon"))
+    if lat is not None or lon is not None:
+        return borough_at(lat, lon) in COVERAGE_BOROUGH_CODES or jersey_town_at(lat, lon) is not None
+    return str(listing.get("borough") or "").strip().lower() in COVERAGE_BOROUGH_WORDS
+
+
+def in_evaluation_area(listing: dict[str, Any], preferences: dict[str, Any] | None) -> bool:
+    """Should the engine judge this listing at all? See the note above.
+
+    Widening never narrows: anything the private list would have judged is
+    still judged. That matters for listings with no pin and no borough, which
+    the old gate accepted on a matching neighbourhood name alone.
+    """
+    targets = list((preferences or {}).get("neighborhoods") or [])
+    if in_target_area(listing, targets):
+        return True
+    if not evaluates_whole_coverage(preferences):
+        return False
+    if in_coverage(listing):
+        return True
+    # No pin and no borough label: a name that belongs to exactly one borough
+    # is still inside the coverage ("Astoria"); an ambiguous one is not.
+    has_pin = listing.get("latitude", listing.get("lat")) is not None or listing.get("longitude", listing.get("lon")) is not None
+    return (not has_pin) and borough_of(listing.get("neighborhood")) in COVERAGE_BOROUGH_CODES
+

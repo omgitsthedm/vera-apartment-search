@@ -476,6 +476,19 @@ def parse_float(value: Any) -> float | None:
         return None
 
 
+# No apartment is 12 square feet. A size outside this range is a parsing slip
+# or a typo in the post, so it is dropped rather than published.
+MIN_PLAUSIBLE_SQUARE_FEET = 80
+MAX_PLAUSIBLE_SQUARE_FEET = 10000
+
+
+def plausible_square_feet(value: Any) -> float | None:
+    number = parse_float(value)
+    if number is None or not (MIN_PLAUSIBLE_SQUARE_FEET <= number <= MAX_PLAUSIBLE_SQUARE_FEET):
+        return None
+    return number
+
+
 def parse_bool(value: Any) -> bool | None:
     if value in (None, ""):
         return None

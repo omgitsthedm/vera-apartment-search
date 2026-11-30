@@ -16,6 +16,7 @@ from config.paths import (VERA_ROOT as ROOT, CONFIG_DIR as CONFIG_ROOT, ENRICHED
     SCORED_DIR as SCORED_ROOT, REPORT_DIR as REPORT_ROOT, EXPORT_DIR as EXPORT_ROOT,
     LOG_DIR as LOG_ROOT, LEGACY_STATE_DIR as STATE_ROOT, DEDUPED_DIR as DEDUPED_ROOT)
 from config.stage_tracker import write_stage_start, write_stage_end
+from config.nta_lookup import is_jersey_listing
 from workflow_support import (
     SEARCH_MODE_BRIDGE,
     SEARCH_MODE_PERMANENT,
@@ -145,8 +146,10 @@ def has_synthetic_risk_scores(listing: dict[str, Any]) -> bool:
     dob_risk_score defaults to 45.0. These numbers are meaningless guesses that
     should not be trusted for shortlist decisions.
     """
-    hpd = float(listing.get("hpd_risk_score") or 0)
-    dob = float(listing.get("dob_risk_score") or 0)
+    if listing.get("hpd_risk_score") is None or listing.get("dob_risk_score") is None:
+        return True
+    hpd = float(listing["hpd_risk_score"])
+    dob = float(listing["dob_risk_score"])
     verification = listing.get("verification_status", "no_public_match")
     return (
         verification != "matched_public_records"
@@ -506,7 +509,18 @@ def reviewed_out_reason_code(listing: dict[str, Any], overall: float, recommenda
     return "filtered_out_other"
 
 
-def score_explanation_lines(listing: dict[str, Any], component_scores: dict[str, float], overall: float) -> list[str]:
+def score_explanation_lines(
+    listing: dict[str, Any],
+    component_scores: dict[str, float],
+    overall: float,
+    synthetic_risk: bool | None = None,
+) -> list[str]:
+    # The caller scores a listing before it stamps synthetic_risk_scores on
+    # it, so reading the flag off the listing found nothing on a first pass
+    # and the "these risk numbers are placeholders" line never printed
+    # (0 of 253 rows in the 2026-11-27 trial, 232 of them placeholders).
+    if synthetic_risk is None:
+        synthetic_risk = bool(listing.get("synthetic_risk_scores"))
     lines = [
         f"Overall score {overall} is the sum of search fit, landlord fit, building safety, stabilization upside, and listing quality.",
     ]
@@ -527,8 +541,14 @@ def score_explanation_lines(listing: dict[str, Any], component_scores: dict[str,
         lines.append(f"{label}: {value}")
     if listing.get("official_rent_stabilized_list_hit"):
         lines.append("Official rent-stabilized reference hit adds credibility to the stabilization signal.")
-    if listing.get("synthetic_risk_scores"):
-        lines.append("Risk numbers are synthetic here because the building did not resolve cleanly to public records.")
+    if synthetic_risk:
+        if is_jersey_listing(listing):
+            lines.append(
+                "Risk numbers are placeholders here: New Jersey publishes no open violation record "
+                "to check this building against."
+            )
+        else:
+            lines.append("Risk numbers are synthetic here because the building did not resolve cleanly to public records.")
     return lines
 
 
@@ -903,7 +923,7 @@ def _main_impl() -> int:
 
         # Promotion tier: separate verified near-promotions into quality bands
         promotion_tier = _classify_promotion_tier(listing, overall, recommendation, synthetic_risk)
-        score_lines = score_explanation_lines(listing, component_scores, overall)
+        score_lines = score_explanation_lines(listing, component_scores, overall, synthetic_risk)
 
         scored = {
             **listing,

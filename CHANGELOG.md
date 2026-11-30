@@ -14,8 +14,19 @@ Component prefixes: **engine** · **dashboard** · **site** (littlefightnyc.com)
 The public coverage grows from four boroughs to all five, plus the nine New
 Jersey towns that face Manhattan: Jersey City, Hoboken, Weehawken, Union City,
 West New York, Guttenberg, North Bergen, Edgewater, and Fort Lee. Approved by
-David on 2026-11-27. Who can be recommended does not change: the private
-target-neighborhood list is untouched.
+David on 2026-11-27.
+
+The engine now judges every listing inside that coverage, not only the ones in
+David's private target neighborhoods (`"evaluation_scope": "coverage"` in
+`configs/user_preferences.json`). His target list is untouched and keeps its
+other jobs: it still earns the search-fit points, and his own email alerts
+still go out only for his own neighborhoods. Set the scope back to
+`"neighborhoods"`, or remove the key, to restore the old behaviour.
+
+A New Jersey listing can be published and read, but it cannot earn a
+recommendation. A recommendation needs a building matched to a public record,
+and New Jersey publishes no open record the engine can match. Those listings
+top out at "manual review" and say why.
 
 ### engine
 - Craigslist discovery adds the Staten Island (`stn`) and New Jersey (`jsy`)
@@ -41,9 +52,115 @@ target-neighborhood list is untouched.
 - New `tests/test_coverage_scope.py`, added to CI. `tests/test_public_lens.py`
   and `tests/test_source_honesty.py` now state the new coverage.
 
+- Who gets judged. `config/nta_lookup.py` gains `in_coverage()`,
+  `evaluates_whole_coverage()` and `in_evaluation_area()`. The private target
+  list used to do two jobs, choosing where David hunts and deciding which
+  listings were judged at all. With the scope set to coverage the second job
+  moves to the public coverage. Widening never narrows: anything the private
+  list judged is still judged. `normalize_listings.py` and
+  `enrich_listings.py` use the new check, and `send_alerts.py` filters to the
+  private list so David's inbox does not change.
+- Trains do not cross water. A straight line put a listing by Hoboken
+  Terminal 35 minutes' walk from Houston St on the 1 train, across the Hudson.
+  `config/transit_reach.py` now picks
+  the station by the shore a listing stands on: PATH and the Hudson-Bergen
+  Light Rail for New Jersey, the Staten Island Railway for Staten Island, the
+  subway everywhere else. PATH is named when one is within a 20 minute walk,
+  even if a light rail stop is closer. The 25 New Jersey stations are vendored
+  at `config/geo/nj_shore_stations.json` from the Port Authority's GTFS feed
+  and NJ TRANSIT's own GIS layer, rebuilt by
+  `scripts/build_nj_shore_stations.py`. Published line codes: `PATH`, `HBLR`,
+  `SI`.
+- A New Jersey row now carries borough "New Jersey" from normalization on,
+  set from its map pin, instead of an empty borough.
+- A craigslist search page gets one retry. In the trial a Staten Island search
+  answered HTTP 400 once and the identical request succeeded after that.
+  Without the retry that one blip removed the whole feed from a sweep.
+
+### one building, not one tax lot (2026-11-28)
+A tax lot can hold many buildings, and the record join used to read a whole
+lot as one building.
+
+- `scripts/refresh_public_records.py` now identifies a single HPD building
+  before it reads any record: by BIN, or by the exact house number and street
+  on the lot. When it cannot name one building, the answer is `no_match` and
+  carries no building numbers. GeoSearch must resolve the address to exactly
+  one building with the same house number and street, in the listing's
+  borough when that is known.
+- Open violations are counted with `violationstatus='Open'`. Complaints are
+  counted by distinct complaint ID. The 311 heat and bedbug counts are read
+  by lot, so they are only filled when the lot holds one building. Otherwise
+  they stay empty and the listing gets no HPD risk score.
+- A matched row carries `record_evidence_version` 2 (`EVIDENCE_VERSION` in
+  `config/record_identity.py`). `scripts/enrich_listings.py` only joins a
+  listing to a version-2 matched row, by borough and address or by BIN, and
+  refuses the join when two keys point at different buildings. The record
+  cache is keyed the same way, and entries written by the older parser are
+  treated as stale (`PARSER_VERSION` is `exact-building-v2`).
+- `scripts/public_lens.py` publishes `record_evidence_version`,
+  `hpd_complaints_3y` and `owner_source`. A row that is not a version-2 match
+  loses its building numbers before it is published, and a "matched" status on
+  it is published as `partial_address_only`.
+- The daily drop archive and David's email alerts skip a low-confidence
+  listing, and skip a New York listing without a version-2 record and both
+  risk scores.
+- New `tests/test_record_identity.py`, added to CI.
+
+### more on the record
+- `scripts/refresh_public_records.py` asks seven more NYC Open Data sources for
+  each matched building (`fetch_more_records`): marshal evictions, the owner's
+  bedbug filing, rodent inspections, active elevator and boiler violations,
+  open lead paint violations, the tax lien sale list (single-building lots
+  only) and HPD's Alternative Enforcement and no-harassment lists. A source
+  that fails leaves its fields absent, never zero, and never costs the match.
+- The fields (`MORE_RECORD_FIELDS` in `config/record_identity.py`) are copied
+  onto the listing and published by `scripts/public_lens.py` on version-2
+  matched rows only. No score, gate or weight reads them.
+- Cached building records fill these fields as the weekly cache refreshes.
+
+### publishing
+- The engine keeps publishing the sanitized `public.json`, `archive.json` and
+  `meta.json` to the public `feed` branch. A plan to publish the edition to a
+  private account service was cancelled by David on 2026-11-28 and its
+  publisher script was removed before release.
+- The nightly sweep no longer uploads the snapshot as a workflow artifact. The
+  snapshot is the pre-lens file and this repository is public.
+
+### what the trial run caught
+A contained trial (scratch folder, nothing published, mailed or scheduled) read
+real Staten Island and Jersey City postings end to end for the first time. It
+found three wrong facts, none of them about geography, and all three were
+already reaching the public feed for New York listings:
+
+- "12ft by 12ft" was published as a 12 square foot apartment.
+  `extract_square_feet` took the first number followed by "ft" anywhere on the
+  page. It now needs craigslist's own "ft²" markup or the words people use for
+  an area, and `plausible_square_feet()` drops any size under 80 or over
+  10,000 square feet at normalization, whatever the source. The discovery
+  `PARSER_VERSION` is `2026-11-27a`.
+- "Partial address match found in public records" was printed on every listing
+  whose address matched nothing. The status behind it, `partial_address_only`,
+  means the post gave an address and no record matched. The line now reads
+  "Post gives a street or address to look up".
+- "Risk numbers are synthetic here" never printed on a first scoring pass.
+  `score_explanation_lines()` read the flag off the listing
+  before the caller had set it. The flag is now passed in. For New Jersey the
+  line and the caveat say the real reason: the state publishes no open
+  violation record, so the building is not graded.
+
 ### site
-- Not changed here. The website's Atlas still admits four boroughs and its
-  money and law text is New York only. See `VERA-HANDOFF.md`.
+- The website stays public and is the product. The iPhone app reads the same
+  public feed. There are no accounts and no private service.
+- The website half is in progress on its own branch of the website repository,
+  `claude/vera-coverage-20261127`, not merged and not deployed. Its job is to
+  admit Staten Island and the nine towns, use New Jersey's rules on New Jersey
+  listings, never walk a listing across water to a station, and stop grading
+  buildings that matched no record.
+- Release order: this engine change first, then the website, then the app.
+  The website's and the app's new rule counts a building record as matched
+  only when the row carries `record_evidence_version` 2, and the live feed
+  carries no version yet. The website ships after the engine has published a
+  version-2 edition. See `VERA-HANDOFF.md`.
 
 ---
 

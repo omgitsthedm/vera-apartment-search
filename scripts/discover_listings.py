@@ -17,7 +17,16 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from workflow_support import ensure_dir, read_json, utc_now_iso, utc_stamp, write_json, write_text
+from workflow_support import (
+    MAX_PLAUSIBLE_SQUARE_FEET,
+    MIN_PLAUSIBLE_SQUARE_FEET,
+    ensure_dir,
+    read_json,
+    utc_now_iso,
+    utc_stamp,
+    write_json,
+    write_text,
+)
 
 from config.paths import VERA_ROOT as ROOT, CONFIG_DIR as CONFIG_ROOT, LOG_DIR as LOG_ROOT, LEGACY_STATE_DIR as STATE_ROOT, RAW_DIR
 from config.nta_lookup import BOROUGH_CODE_TO_NAME, borough_of, jersey_town_at, target_boroughs
@@ -26,7 +35,7 @@ from config.anomaly_detector import check_source_anomalies
 from config.source_reliability import record_source_run
 
 RUN_STAMP = utc_stamp()
-PARSER_VERSION = "2026-07-29a"
+PARSER_VERSION = "2026-11-27a"
 
 # Per-source extraction strategy metadata.
 # strategy_used: primary extraction method for each source.
@@ -184,6 +193,22 @@ def read_text_url(url: str, timeout: int = 25) -> str:
         return response.read().decode("utf-8", "ignore")
 
 
+def read_search_url(url: str, retry_delay_s: float = 4.0) -> str:
+    """Fetch a search page, trying once more if the first attempt errors.
+
+    One search request stands for a whole area's feed. On 2026-11-27 a trial run
+    got a single HTTP 400 on the Staten Island search and lost the entire borough
+    for that run; the identical request succeeded every time after. A detail page
+    that fails costs one listing and is not retried, but a search page is worth a
+    second try.
+    """
+    try:
+        return read_text_url(url)
+    except Exception:  # pragma: no cover - network failures are runtime-state dependent
+        time.sleep(retry_delay_s)
+        return read_text_url(url)
+
+
 def read_text_url_final(url: str, timeout: int = 25) -> tuple[str, str]:
     """Fetch a URL and return (body, final_url) so redirects reveal the canonical URL."""
     request = urllib.request.Request(url, headers=REQUEST_HEADERS)
@@ -292,11 +317,36 @@ def extract_posted_at(page: str) -> str | None:
     return raw
 
 
+# Craigslist's own size, as its housing line and attribute bubbles print it:
+# "650ft<sup>2</sup>" and "<b>650</b>ft<sup>2</sup>".
+SQUARE_FEET_MARKUP = re.compile(
+    r"(?<![0-9.,])([0-9]{1,2},[0-9]{3}|[0-9]{2,5})\s*(?:</b>\s*)?ft\s*<sup>\s*2\s*</sup>", re.I
+)
+# An area the way people write one. A bare "ft" is a length, so it is not here.
+SQUARE_FEET_WORDS = re.compile(
+    r"(?<![0-9.,])([0-9]{1,2},[0-9]{3}|[0-9]{2,5})\s*"
+    r"(?:ft\s*2\b|ft\s*²|sq\.?\s*f(?:ee|oo)?t\b\.?|sqft\b|sf\b|square\s+f(?:ee|oo)t\b)",
+    re.I,
+)
+
+
 def extract_square_feet(page: str, body: str, title: str) -> int | None:
-    for text in [page, body, title]:
-        match = re.search(r"\b([0-9]{2,4})\s*ft", text, re.I)
-        if match:
-            return int(match.group(1))
+    """The size in square feet, only when the post states an area.
+
+    This used to take the first number followed by "ft" anywhere on the page.
+    A Jersey City post that said "the room is only about 12ft by 12ft" was
+    published as a 12 square foot apartment (found in the 2026-11-27 coverage
+    trial). A length is not an area. The size now has to carry craigslist's own
+    "ft²" markup or the words people use for area, and a size no apartment has
+    is dropped rather than printed.
+    """
+    candidates: list[str] = [m.group(1) for m in SQUARE_FEET_MARKUP.finditer(page or "")]
+    for text in (body, title):
+        candidates.extend(m.group(1) for m in SQUARE_FEET_WORDS.finditer(text or ""))
+    for raw in candidates:
+        value = int(raw.replace(",", ""))
+        if MIN_PLAUSIBLE_SQUARE_FEET <= value <= MAX_PLAUSIBLE_SQUARE_FEET:
+            return value
     return None
 
 
@@ -1247,7 +1297,7 @@ def discover_craigslist_live(
         query_label = search["label"]
         query_url = search["url"]
         try:
-            search_html = read_text_url(query_url)
+            search_html = read_search_url(query_url)
         except Exception as exc:  # pragma: no cover - network failures are runtime-state dependent
             query_summaries.append(
                 {

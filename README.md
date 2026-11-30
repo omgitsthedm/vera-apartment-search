@@ -16,6 +16,8 @@ The browser reads only these first-party routes:
 
 GitHub Actions publishes the three sanitized files to this repository's orphan `feed` branch. `scripts/public_lens.py` removes private fields, and `audit_public_payload()` blocks a publication that fails the privacy contract.
 
+The website stays public and is the product. The iPhone app reads the same public feed. VERA has no accounts and no private service.
+
 ## What VERA computes
 
 - **Steward Grade**: building-level evidence from Housing Preservation and Development (HPD), Department of Buildings (DOB), 311, and related public records; missing evidence renders `?`, not a favorable grade
@@ -28,7 +30,7 @@ VERA does not guarantee that a listing is legitimate, available, broker-free, pr
 
 ## Safety contract
 
-VERA has no public account system, advertising, or analytics. Browser hunt state stays in local storage. The engine never contacts landlords or submits applications.
+VERA has no account system, advertising, or analytics. Browser hunt state stays in local storage. The engine never contacts landlords or submits applications.
 
 Do not run the pipeline, change schedules, publish the cloud feed, alter search criteria, or change scoring weights without the authorization required by `AGENTS.md`.
 
