@@ -13,6 +13,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
+from config.nta_lookup import is_jersey_listing
+
 
 # ── Strength generators ─────────────────────────────────────────────
 
@@ -59,7 +61,12 @@ def _verification_strength(listing: dict[str, Any]) -> str | None:
             return "Building registration appears active in public records"
         return "Linked to public building records"
     if status == "partial_address_only":
-        return "Partial address match found in public records"
+        # This status means the post gave an address (often only a street)
+        # and NO building record matched it. The line here used to read
+        # "Partial address match found in public records", which says the
+        # opposite of what happened. It is still a mild strength: there is
+        # something to look up.
+        return "Post gives a street or address to look up"
     return None
 
 
@@ -155,6 +162,10 @@ def _authenticity_caveat(listing: dict[str, Any]) -> str | None:
 
 def _synthetic_caveat(listing: dict[str, Any]) -> str | None:
     if listing.get("synthetic_risk_scores"):
+        if is_jersey_listing(listing):
+            # HPD and DOB are New York City agencies. "Estimated" would imply
+            # a New Jersey building has a city file that was merely not found.
+            return "New Jersey publishes no open violation record, so this building is not graded"
         return "Risk scores are estimated (not from verified data)"
     return None
 

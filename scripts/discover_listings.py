@@ -17,16 +17,25 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from workflow_support import ensure_dir, read_json, utc_now_iso, utc_stamp, write_json, write_text
+from workflow_support import (
+    MAX_PLAUSIBLE_SQUARE_FEET,
+    MIN_PLAUSIBLE_SQUARE_FEET,
+    ensure_dir,
+    read_json,
+    utc_now_iso,
+    utc_stamp,
+    write_json,
+    write_text,
+)
 
 from config.paths import VERA_ROOT as ROOT, CONFIG_DIR as CONFIG_ROOT, LOG_DIR as LOG_ROOT, LEGACY_STATE_DIR as STATE_ROOT, RAW_DIR
-from config.nta_lookup import BOROUGH_CODE_TO_NAME, borough_of, target_boroughs
+from config.nta_lookup import BOROUGH_CODE_TO_NAME, borough_of, jersey_town_at, target_boroughs
 from config.stage_tracker import write_stage_start, write_stage_end, get_run_id
 from config.anomaly_detector import check_source_anomalies
 from config.source_reliability import record_source_run
 
 RUN_STAMP = utc_stamp()
-PARSER_VERSION = "2026-07-29a"
+PARSER_VERSION = "2026-11-27a"
 
 # Per-source extraction strategy metadata.
 # strategy_used: primary extraction method for each source.
@@ -134,6 +143,10 @@ BOROUGH_NAME_TO_SITE = {
     "queens": "que",
     "bronx": "brx",
     "staten island": "stn",
+    # Craigslist files all of North Jersey under one sub-area. Only postings
+    # whose map pin sits in a covered shore town are kept (see the post-fetch
+    # filter in discover_craigslist_live).
+    "new jersey": "jsy",
 }
 
 BOROUGH_SITE_TO_NAME = {
@@ -142,6 +155,7 @@ BOROUGH_SITE_TO_NAME = {
     "que": "Queens",
     "brx": "Bronx",
     "stn": "Staten Island",
+    "jsy": "New Jersey",
 }
 
 PHONE_RE = re.compile(r"\b(?:\+?1[-.\s]?)?(?:\(?([0-9]{3})\)?[-.\s]?([0-9]{3})[-.\s]?([0-9]{4}))\b")
@@ -177,6 +191,22 @@ def read_text_url(url: str, timeout: int = 25) -> str:
     request = urllib.request.Request(url, headers=REQUEST_HEADERS)
     with urllib.request.urlopen(request, timeout=timeout) as response:
         return response.read().decode("utf-8", "ignore")
+
+
+def read_search_url(url: str, retry_delay_s: float = 4.0) -> str:
+    """Fetch a search page, trying once more if the first attempt errors.
+
+    One search request stands for a whole area's feed. On 2026-11-27 a trial run
+    got a single HTTP 400 on the Staten Island search and lost the entire borough
+    for that run; the identical request succeeded every time after. A detail page
+    that fails costs one listing and is not retried, but a search page is worth a
+    second try.
+    """
+    try:
+        return read_text_url(url)
+    except Exception:  # pragma: no cover - network failures are runtime-state dependent
+        time.sleep(retry_delay_s)
+        return read_text_url(url)
 
 
 def read_text_url_final(url: str, timeout: int = 25) -> tuple[str, str]:
@@ -287,11 +317,36 @@ def extract_posted_at(page: str) -> str | None:
     return raw
 
 
+# Craigslist's own size, as its housing line and attribute bubbles print it:
+# "650ft<sup>2</sup>" and "<b>650</b>ft<sup>2</sup>".
+SQUARE_FEET_MARKUP = re.compile(
+    r"(?<![0-9.,])([0-9]{1,2},[0-9]{3}|[0-9]{2,5})\s*(?:</b>\s*)?ft\s*<sup>\s*2\s*</sup>", re.I
+)
+# An area the way people write one. A bare "ft" is a length, so it is not here.
+SQUARE_FEET_WORDS = re.compile(
+    r"(?<![0-9.,])([0-9]{1,2},[0-9]{3}|[0-9]{2,5})\s*"
+    r"(?:ft\s*2\b|ft\s*²|sq\.?\s*f(?:ee|oo)?t\b\.?|sqft\b|sf\b|square\s+f(?:ee|oo)t\b)",
+    re.I,
+)
+
+
 def extract_square_feet(page: str, body: str, title: str) -> int | None:
-    for text in [page, body, title]:
-        match = re.search(r"\b([0-9]{2,4})\s*ft", text, re.I)
-        if match:
-            return int(match.group(1))
+    """The size in square feet, only when the post states an area.
+
+    This used to take the first number followed by "ft" anywhere on the page.
+    A Jersey City post that said "the room is only about 12ft by 12ft" was
+    published as a 12 square foot apartment (found in the 2026-11-27 coverage
+    trial). A length is not an area. The size now has to carry craigslist's own
+    "ft²" markup or the words people use for area, and a size no apartment has
+    is dropped rather than printed.
+    """
+    candidates: list[str] = [m.group(1) for m in SQUARE_FEET_MARKUP.finditer(page or "")]
+    for text in (body, title):
+        candidates.extend(m.group(1) for m in SQUARE_FEET_WORDS.finditer(text or ""))
+    for raw in candidates:
+        value = int(raw.replace(",", ""))
+        if MIN_PLAUSIBLE_SQUARE_FEET <= value <= MAX_PLAUSIBLE_SQUARE_FEET:
+            return value
     return None
 
 
@@ -330,7 +385,7 @@ def extract_ld_posting_data(page: str) -> dict[str, Any]:
 def borough_from_craigslist_url(url: str) -> str | None:
     # Restrict to real borough codes: sapi-era detail URLs omit the subarea segment,
     # and a generic 3-letter match would wrongly capture the "apa" category segment.
-    match = re.search(r"newyork\.craigslist\.org/(mnh|brk|que|brx|stn)/", url)
+    match = re.search(r"newyork\.craigslist\.org/(mnh|brk|que|brx|stn|jsy)/", url)
     if not match:
         return None
     return BOROUGH_SITE_TO_NAME.get(match.group(1))
@@ -344,7 +399,7 @@ def listing_id_from_url(url: str) -> str | None:
 # 2026-07-28: craigslist detail pages moved to www.craigslist.org/view/d/<slug>/<opaque-id>.
 # The opaque id is not the posting id and the URL carries no borough subarea, but the page's
 # ld_breadcrumb_data still links craigslist.org/area/newyork and craigslist.org/subarea/<code>.
-CRAIGSLIST_SUBAREA_RE = re.compile(r"craigslist\.org/(?:search/)?subarea/(mnh|brk|que|brx|stn)\b")
+CRAIGSLIST_SUBAREA_RE = re.compile(r"craigslist\.org/(?:search/)?subarea/(mnh|brk|que|brx|stn|jsy)\b")
 CRAIGSLIST_VIEW_SLUG_RE = re.compile(r"craigslist\.org/view/d/([^/]+)/")
 
 
@@ -436,7 +491,14 @@ def build_craigslist_searches(source: dict[str, Any], preferences: dict[str, Any
 
     So the budget is now allocated rather than divided: most of it to the
     boroughs the targets actually live in, with a real but small sample of
-    Queens and the Bronx. Staten Island is not part of VERA's public scope.
+    everywhere else in the public coverage.
+
+    2026-11-27: the public coverage is now all five boroughs plus the New
+    Jersey towns facing Manhattan, so Staten Island (stn) and New Jersey (jsy)
+    join Queens and the Bronx as wide-net feeds. Both are small feeds (about
+    twenty studio/1BR posts under the rent cap when measured), and the Jersey
+    one covers all of North Jersey, so most of its sample is discarded by the
+    shore-town filter after the detail fetch.
     """
     query_terms = list(source.get("query_terms") or preferences.get("neighborhoods") or [])
     max_rent = effective_max_rent(source, preferences)
@@ -456,7 +518,10 @@ def build_craigslist_searches(source: dict[str, Any], preferences: dict[str, Any
     # is a product promise, and a borough sampled thinly still shows up
     # honestly on the Market page.
     per_target = int(budget * 0.85 / len(in_target)) if in_target else 0
-    per_wide = max(8, int(budget * 0.15 / len(wide_only))) if wide_only else 0
+    # The floor is what Queens and the Bronx each received when they were the
+    # only two wide feeds (15% of 250, halved). Adding Staten Island and New
+    # Jersey must not quietly halve their sample again.
+    per_wide = max(18, int(budget * 0.15 / len(wide_only))) if wide_only else 0
 
     searches: list[dict[str, str]] = []
     for term in query_terms:
@@ -1225,13 +1290,14 @@ def discover_craigslist_live(
     cache_hits = 0
     fresh_fetches = 0
     off_canonical = 0
+    off_shore = 0
     query_summaries: list[dict[str, Any]] = []
 
     for search in searches:
         query_label = search["label"]
         query_url = search["url"]
         try:
-            search_html = read_text_url(query_url)
+            search_html = read_search_url(query_url)
         except Exception as exc:  # pragma: no cover - network failures are runtime-state dependent
             query_summaries.append(
                 {
@@ -1254,7 +1320,7 @@ def discover_craigslist_live(
             if not listing_id:
                 continue
 
-            borough_code_match = re.search(r"newyork\.craigslist\.org/(mnh|brk|que|brx|stn)/", url)
+            borough_code_match = re.search(r"newyork\.craigslist\.org/(mnh|brk|que|brx|stn|jsy)/", url)
             borough_code = borough_code_match.group(1) if borough_code_match else None
             if allowed_codes and borough_code and borough_code not in allowed_codes:
                 continue
@@ -1309,6 +1375,16 @@ def discover_craigslist_live(
             record_code = BOROUGH_NAME_TO_SITE.get(str(record.get("borough") or "").strip().lower())
             if allowed_codes and record_code and record_code not in allowed_codes:
                 continue
+            if record_code == "jsy":
+                # The New Jersey sub-area runs from Bayonne to the Ramapos. The
+                # coverage is nine towns on the Hudson, decided by the posting's
+                # own map pin against each town's boundary. No pin, no admission:
+                # a New Jersey posting cannot be placed by its text alone.
+                town = jersey_town_at(record.get("lat"), record.get("lon"))
+                if not town:
+                    off_shore += 1
+                    continue
+                record["neighborhood_hint"] = town
 
             lowered_blob = f"{record.get('title', '')} {record.get('body', '')}".lower()
             price = record.get("price")
@@ -1330,6 +1406,11 @@ def discover_craigslist_live(
         )
         log_lines.append(f"{source_name}: query '{query_label}' kept {kept_for_query} listings")
 
+    if off_shore:
+        log_lines.append(
+            f"{source_name}: {off_shore} New Jersey listings dropped: outside the covered shore towns "
+            "or posted without a map pin"
+        )
     if off_canonical:
         log_lines.append(
             f"{source_name}: WARNING {off_canonical} listings dropped with an unresolved "

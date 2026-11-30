@@ -186,9 +186,12 @@ def test_the_result_budget_goes_where_the_targets_are() -> None:
           caps.get("Manhattan", 0) > 60 and caps.get("Brooklyn", 0) > 60, str(caps))
     check("Queens and the Bronx retain a small public-coverage sample",
           0 < caps.get("Queens", 0) <= 20 and 0 < caps.get("Bronx", 0) <= 20,
-          "the public product covers all four boroughs")
-    check("Staten Island is not discovered for the public product",
-          "Staten Island" not in caps, str(caps))
+          "the public product covers every borough")
+    check("Staten Island and the Jersey shore get the same public-coverage sample",
+          caps.get("Staten Island", 0) == caps.get("Queens", -1)
+          and caps.get("New Jersey", 0) == caps.get("Queens", -1), str(caps))
+    check("widening the coverage did not shrink the Queens and Bronx sample",
+          caps.get("Queens", 0) >= 18 and caps.get("Bronx", 0) >= 18, str(caps))
     check("a target borough gets far more than a non-target one",
           caps.get("Brooklyn", 0) >= 4 * caps.get("Queens", 1))
     # measured availability on 2026-08-04

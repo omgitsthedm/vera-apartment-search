@@ -22,10 +22,12 @@
         "Manhattan",
         "Brooklyn",
         "Queens",
-        "Bronx"
+        "Bronx",
+        "Staten Island",
+        "New Jersey"
       ],
       "raw_output_dir": "/Users/davidmarsh/Code/Personal/vera-apartment-search/raw/craigslist",
-      "notes": "2026-07-23: craigslist HTML search became a JS shell (no result links); discovery now uses the public sapi.craigslist.org JSON search endpoint (same data the shell loads) and still fetches detail pages as HTML. Query terms use the four public borough feeds (mnh/brk/que/brx + /apa): posters pick neighborhoods from a dropdown, not ad text, so text queries matched only ~60 spam-heavy items while borough feeds carry the real inventory. Neighborhood matching happens downstream from geo/hood data. Rate limits and cache reuse unchanged."
+      "notes": "2026-07-23: craigslist HTML search became a JS shell (no result links); discovery now uses the public sapi.craigslist.org JSON search endpoint (same data the shell loads) and still fetches detail pages as HTML. Query terms use the public sub-area feeds (mnh/brk/que/brx, plus stn and jsy since 2026-11-27, + /apa; the New Jersey feed is cut down to the covered shore towns by map pin after the detail fetch): posters pick neighborhoods from a dropdown, not ad text, so text queries matched only ~60 spam-heavy items while borough feeds carry the real inventory. Neighborhood matching happens downstream from geo/hood data. Rate limits and cache reuse unchanged."
     },
     {
       "source_name": "streeteasy",

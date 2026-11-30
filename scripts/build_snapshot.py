@@ -23,6 +23,7 @@ from config.source_recommendations import recommend_source_actions, recommend_ru
 from config.listing_text_flags import scan_listing_text
 from config.listing_confidence import apply_forensic_deductions, compute_listing_confidence, summarize_confidence_distribution
 from config.listing_explanations import generate_listing_explanations, format_why_this_listing
+from config.transit_reach import transit_for
 from workflow_support import ensure_dir, latest_file, read_csv_rows, read_json, state_path_or_latest, utc_now_iso, write_json
 
 PUBLISH_STATE_PATH = ROOT / ".publish_state.json"
@@ -268,18 +269,6 @@ def bucketized_payload(scored_records: list[dict[str, Any]], duplicate_rows: lis
     # present, every listing gets transit{} — station, ≈walk, true lines —
     # so the client stops leaning on its 95-station fallback table.
     gtfs_stations = read_json(durable_state / "transit_stations.json", default=[])
-    import math as _math
-
-    def _nearest_station(lat, lon):
-        best, best_d = None, 1e12
-        cos = _math.cos(lat * _math.pi / 180)
-        for s in gtfs_stations:
-            dy = (lat - s["lat"]) * 111320
-            dx = (lon - s["lon"]) * 111320 * cos
-            d = (dx * dx + dy * dy) ** 0.5
-            if d < best_d:
-                best, best_d = s, d
-        return best, best_d
 
     # In-run forensics over the full (pre-sanitize) records. Only COUNTS and
     # uid references reach the feed; the contacts themselves never do.
@@ -408,19 +397,14 @@ def bucketized_payload(scored_records: list[dict[str, Any]], duplicate_rows: lis
                 else:
                     photo_map.setdefault(_img, _uid2)
 
-        if gtfs_stations and record.get("latitude") is not None and record.get("longitude") is not None:
-            try:
-                _st, _d = _nearest_station(float(record["latitude"]), float(record["longitude"]))
-                if _st is not None and _d <= 2400:
-                    record["transit"] = {
-                        "station": _st["name"],
-                        # straight-line × 1.3 street detour at 80 m/min — approximate by construction
-                        "walk_mins": max(1, round(_d * 1.3 / 80)),
-                        "lines": [ln for ln in _st["lines"] if not ln.endswith("X")][:6] or _st["lines"][:6],
-                        "approx": True,
-                    }
-            except (TypeError, ValueError):
-                pass
+        # The station is chosen by the shore the listing stands on: a straight
+        # line does not see the Hudson or the Narrows (config/transit_reach.py).
+        # New Jersey listings need no MTA file at all, so this no longer waits
+        # on gtfs_stations being present.
+        if record.get("latitude") is not None and record.get("longitude") is not None:
+            _transit = transit_for(record, gtfs_stations)
+            if _transit:
+                record["transit"] = _transit
 
         # perceptual-hash clones (refresh_photo_hashes.py) join the hotlink check
         if photo_flags.get(_uid2):

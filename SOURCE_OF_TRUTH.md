@@ -1,6 +1,6 @@
 # VERA engine source of truth
 
-Verified 2026-08-10. See `VERA-HANDOFF.md` for cross-repository recovery, schedules, validation commands, and dated live evidence.
+Verified 2026-08-10. Product direction below confirmed by David on 2026-11-28. See `VERA-HANDOFF.md` for cross-repository recovery, schedules, validation commands, release order, and dated live evidence.
 
 ## Public product
 
@@ -16,8 +16,13 @@ Verified 2026-08-10. See `VERA-HANDOFF.md` for cross-repository recovery, schedu
 
 The browser must use only those first-party Little Fight NYC endpoints. The
 Little Fight Netlify project owns the page, its assets, the routes, and the
-public response surface. VERA has no second public application or deploy
+public response surface. VERA has no second public web application or deploy
 target.
+
+The website stays public and is the product. It gets every new VERA change.
+The iPhone app (`/Users/davidmarsh/Code/Personal/vera-ios`) reads the same
+public feed as the website. VERA has no accounts, no sign-in, and no private
+service. Nothing is published anywhere except the three feed files below.
 
 ## Separate engine and private runtime
 
@@ -45,6 +50,8 @@ the orphan `feed` branch of this engine repository:
 `audit_public_payload()` rejects personal fields or un-neutralized private
 watchlist language before the workflow writes anything public. Cross-run
 engine memory remains in the private Actions cache, not the public feed branch.
+The sweep uploads no snapshot artifact: the snapshot is the pre-lens file, and
+this repository is public.
 
 The Little Fight site rewrites its exact `/vera/data/*` routes to those three
 upstream feed files. That feed branch is an implementation detail and sanitized

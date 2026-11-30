@@ -59,6 +59,7 @@
   "must_have": [],
   "nice_to_have": [],
   "hard_rejects": [],
+  "evaluation_scope": "coverage",
   "run_frequency": "daily",
   "hpd_calibrated": true
 }

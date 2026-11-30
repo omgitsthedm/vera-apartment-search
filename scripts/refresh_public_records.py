@@ -15,6 +15,8 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from config.record_identity import EVIDENCE_VERSION, MORE_RECORD_FIELDS, address_key, street_key, valid_bin
+from config.nta_lookup import is_jersey_listing
 from config.paths import (VERA_ROOT as ROOT, DEDUPED_DIR as DEDUPED_ROOT, LOG_DIR as LOG_ROOT,
     REFERENCE_DIR as REFERENCE_ROOT, LEGACY_STATE_DIR as STATE_ROOT)
 
@@ -38,7 +40,7 @@ from workflow_support import (
 RUN_STAMP = utc_stamp()
 LOOKBACK_START = (datetime.now(timezone.utc) - timedelta(days=365 * 3)).strftime("%Y-%m-%dT00:00:00")
 CACHE_TTL_HOURS = 24 * 7
-PARSER_VERSION = "2026-03-25a"
+PARSER_VERSION = "exact-building-v2"
 
 GEOSEARCH_URL = "https://geosearch.planninglabs.nyc/v2/search"
 REQUEST_HEADERS = {
@@ -56,6 +58,14 @@ DATASETS = {
     "complaints_311": "https://data.cityofnewyork.us/resource/erm2-nwe9.json",
     "registration_contacts": "https://data.cityofnewyork.us/resource/feu5-w2e2.json",
     "pluto": "https://data.cityofnewyork.us/resource/64uk-42ks.json",
+    # More on the record: shown to the renter, never scored.
+    "evictions": "https://data.cityofnewyork.us/resource/6z8x-wfk4.json",
+    "bedbug_filings": "https://data.cityofnewyork.us/resource/wz6d-d3jb.json",
+    "rodent_inspections": "https://data.cityofnewyork.us/resource/p937-wjvj.json",
+    "dob_violations": "https://data.cityofnewyork.us/resource/3h2n-5cm9.json",
+    "tax_liens": "https://data.cityofnewyork.us/resource/9rz4-mjek.json",
+    "alternative_enforcement": "https://data.cityofnewyork.us/resource/hcir-3275.json",
+    "harassment_list": "https://data.cityofnewyork.us/resource/bzxi-2tsw.json",
 }
 
 # PLUTO building classes that identify cooperative buildings.
@@ -98,7 +108,7 @@ def parse_iso(value: str | None) -> datetime | None:
 
 def cache_is_fresh(entry: dict[str, Any]) -> bool:
     refreshed_at = parse_iso(entry.get("lookup_refreshed_at"))
-    if not refreshed_at:
+    if entry.get("parser_version") != PARSER_VERSION or not refreshed_at:
         return False
     return refreshed_at >= datetime.now(timezone.utc) - timedelta(hours=CACHE_TTL_HOURS)
 
@@ -163,16 +173,115 @@ def socrata_request(url: str, params: dict[str, str]) -> list[dict[str, Any]]:
     return read_json_url(f"{url}?{query}")
 
 
-def count_query(url: str, where_clause: str) -> int:
-    rows = socrata_request(url, {"$select": "count(*)", "$where": where_clause})
-    if not rows:
-        return 0
-    return int(rows[0].get("count", 0))
+def count_query(url: str, where_clause: str, expression: str = "count(*)") -> int:
+    rows = socrata_request(url, {"$select": f"{expression} as n", "$where": where_clause})
+    return int(rows[0]["n"])
 
 
 def first_row_query(url: str, select_clause: str, where_clause: str) -> dict[str, Any] | None:
     rows = socrata_request(url, {"$select": select_clause, "$where": where_clause, "$limit": "1"})
     return rows[0] if rows else None
+
+
+def _day(value: Any) -> str | None:
+    text = str(value or "")
+    return text[:10] if len(text) >= 10 else None
+
+
+def equipment_violation_counts(rows: list[dict[str, Any]]) -> tuple[int, int]:
+    """Active lift and boiler violations. DOB writes the status into the category:
+    "V-DOB VIOLATION - ACTIVE" is open; "V*-... Resolved" and "V*-... DISMISSED" are closed."""
+    elevator = boiler = 0
+    for row in rows:
+        if not str(row.get("violation_category") or "").upper().endswith("ACTIVE"):
+            continue
+        kind = str(row.get("violation_type") or "").upper()
+        elevator += "ELEVATOR" in kind
+        boiler += "BOILER" in kind
+    return elevator, boiler
+
+
+def fetch_more_records(building_id: str, bin_value: str | None, bbl: str | None, unique_lot: bool) -> dict[str, Any]:
+    """Seven more city records about one building. Each source is asked on its own:
+    a source that fails leaves its fields absent (unknown), never zero, and never
+    breaks the building match. None of these feed a score."""
+    out: dict[str, Any] = {}
+    # These values are written into query text, so each must be exactly what it claims to be.
+    building_id = str(building_id or "")
+    if not building_id.isdigit():
+        return out
+    bin_value = valid_bin(bin_value)
+
+    def ask(name: str, fill) -> None:
+        try:
+            fill()
+        except Exception as exc:  # one slow city endpoint must not cost the building its record
+            print(f"[records] more-record source {name} failed for building {building_id}: {type(exc).__name__}")
+
+    def evictions() -> None:
+        if bin_value:
+            out["evictions_3y"] = count_query(
+                DATASETS["evictions"],
+                f"bin='{bin_value}' AND residential_commercial_ind='Residential' AND executed_date >= '{LOOKBACK_START}'")
+
+    def bedbugs() -> None:
+        rows = socrata_request(DATASETS["bedbug_filings"], {
+            "$select": "infested_dwelling_unit_count,filing_date", "$where": f"building_id='{building_id}'",
+            "$order": "filing_date DESC", "$limit": "1"})
+        if rows and str(rows[0].get("infested_dwelling_unit_count") or "").isdigit():
+            out["bedbug_filing_infested_units"] = int(rows[0]["infested_dwelling_unit_count"])
+            out["bedbug_filing_date"] = _day(rows[0].get("filing_date"))
+
+    def rodents() -> None:
+        if not bin_value:
+            return
+        rows = socrata_request(DATASETS["rodent_inspections"], {
+            "$select": "result,inspection_date", "$where": f"bin='{bin_value}' AND inspection_type='Initial'",
+            "$order": "inspection_date DESC", "$limit": "1"})
+        if rows and rows[0].get("result"):
+            out["rodent_inspection_result"] = str(rows[0]["result"])
+            out["rodent_inspection_date"] = _day(rows[0].get("inspection_date"))
+
+    def equipment() -> None:
+        if not bin_value:
+            return
+        rows = socrata_request(DATASETS["dob_violations"], {
+            "$select": "violation_type,violation_category", "$where": f"bin='{bin_value}'", "$limit": "1000"})
+        out["elevator_violations_open"], out["boiler_violations_open"] = equipment_violation_counts(rows)
+
+    def lead() -> None:
+        # The full phrase: a bare "LEAD" also matches "DOOR LEADING TO BASEMENT".
+        out["lead_violations_open"] = count_query(
+            DATASETS["violations"],
+            f"buildingid='{building_id}' AND violationstatus='Open' AND novdescription like '%LEAD-BASED PAINT%'")
+
+    def liens() -> None:
+        # The lien sale list is kept by tax lot, so it is read only when the lot holds one building.
+        borough_id, block, lot = bbl_parts(bbl)
+        if not (unique_lot and borough_id and block and lot):
+            return
+        rows = socrata_request(DATASETS["tax_liens"], {
+            "$select": "month,cycle,water_debt_only",
+            "$where": f"borough='{borough_id}' AND block='{block}' AND lot='{lot}'",
+            "$order": "month DESC", "$limit": "1"})
+        if rows and len(str(rows[0].get("month") or "")) >= 7:
+            out["tax_lien_list_month"] = str(rows[0]["month"])[:7]
+            out["tax_lien_list_cycle"] = str(rows[0].get("cycle") or "Lien sale list")
+            out["tax_lien_water_only"] = str(rows[0].get("water_debt_only") or "").upper().startswith("Y")
+
+    def enforcement() -> None:
+        rows = socrata_request(DATASETS["alternative_enforcement"], {
+            "$select": "current_status,aep_start_date", "$where": f"building_id='{building_id}'",
+            "$order": "aep_start_date DESC", "$limit": "1"})
+        if rows and rows[0].get("current_status"):
+            out["aep_status"] = str(rows[0]["current_status"])
+            out["aep_since"] = _day(rows[0].get("aep_start_date"))
+        out["conh_listed"] = count_query(DATASETS["harassment_list"], f"building_id='{building_id}'") > 0
+
+    for name, fill in (("evictions", evictions), ("bedbug filings", bedbugs), ("rodent inspections", rodents),
+                       ("dob equipment", equipment), ("lead paint", lead), ("tax liens", liens), ("enforcement lists", enforcement)):
+        ask(name, fill)
+    return {key: value for key, value in out.items() if value is not None}
 
 
 def bbl_parts(bbl: str | None) -> tuple[str | None, str | None, str | None]:
@@ -224,12 +333,23 @@ def geosearch_lookup(listing: dict[str, Any]) -> dict[str, Any]:
     The coordinates are still used, for the thing they are accurate enough
     for: resolving the neighbourhood (config/nta_lookup.py).
     """
+    # NYC GeoSearch only knows New York City. Handed "221 Washington St,
+    # Hoboken" it returns its nearest New York guess with full confidence, and
+    # that building's violations would then be published as this one's. New
+    # Jersey publishes no equivalent open record, so the honest answer for a
+    # New Jersey listing is no building record at all.
+    if is_jersey_listing(listing):
+        return {
+            "query_text": "",
+            "lookup_status": "no_match",
+            "match_type": "not_applicable_new_jersey",
+        }
     address = listing.get("address_normalized") or listing.get("address_raw")
     neighborhood = listing.get("neighborhood")
     borough = listing.get("borough") or infer_borough(neighborhood, listing.get("zip"))
     query_parts = [part for part in [address, neighborhood, borough, "New York NY"] if part]
     query_text = ", ".join(str(part) for part in query_parts)
-    if not query_text:
+    if not street_key(address):
         return {
             "query_text": "",
             "lookup_status": "insufficient_address",
@@ -256,7 +376,19 @@ def geosearch_lookup(listing: dict[str, Any]) -> dict[str, Any]:
             "lookup_status": "no_match",
         }
 
-    top = features[0]
+    wanted = street_key(address)
+    wanted_borough = normalize_borough(borough)
+    exact = {}
+    for feature in features:
+        props = feature.get("properties") or {}
+        key = street_key(f"{props.get('housenumber') or ''} {props.get('street') or ''}")
+        local = normalize_borough(props.get("borough"))
+        pad = (props.get("addendum") or {}).get("pad") or {}
+        if key == wanted and local and (not wanted_borough or local == wanted_borough):
+            exact[(local, pad.get("bbl"), pad.get("bin"))] = feature
+    if len(exact) != 1:
+        return {"query_text": query_text, "lookup_status": "no_match"}
+    top = next(iter(exact.values()))
     props = top.get("properties") or {}
     addendum = ((props.get("addendum") or {}).get("pad") or {})
     coords = ((top.get("geometry") or {}).get("coordinates") or [None, None])
@@ -432,57 +564,40 @@ def live_reference_from_sources(listing: dict[str, Any], geo: dict[str, Any]) ->
     bin_value = str(geo.get("bin") or "").strip()
     borough_id, block, lot = bbl_parts(bbl)
     borough_text = borough_text_from_id(borough_id)
-    where_map = address_where_clauses(geo, listing)
-    address_where = where_map["address_where"]
-    complaint_where = where_map["complaint_where"]
-
-    if bbl and borough_text and block and lot:
-        building_where = build_block_lot_where(block, lot, borough_text)
-    else:
-        building_where = address_where
-
+    fields = "buildingid,registrationid,boro,bin,housenumber,streetname,block,lot"
+    lot_where = build_block_lot_where(block, lot, borough_text)
     building_row = None
-    if building_where:
-        building_row = first_row_query(
-            DATASETS["buildings"],
-            "buildingid,registrationid,boro,housenumber,streetname,block,lot",
-            building_where,
-        )
+    if valid_bin(bin_value):
+        by_bin = socrata_request(DATASETS["buildings"], {"$select": fields, "$where": f"bin='{bin_value}'", "$limit": "2"})
+        if len(by_bin) == 1:
+            row = by_bin[0]
+            if not lot_where or (row.get("boro"), str(row.get("block")), str(row.get("lot"))) == (borough_text, block, lot):
+                building_row = row
+    lot_rows = []
+    if lot_where:
+        limit = 2 if building_row else 1000
+        lot_rows = socrata_request(DATASETS["buildings"], {"$select": fields, "$where": lot_where, "$limit": str(limit)})
+        if not building_row and len(lot_rows) < limit:
+            desired = street_key(f"{geo.get('resolved_housenumber') or ''} {geo.get('resolved_street') or ''}")
+            matches = [row for row in lot_rows if desired and street_key(f"{row.get('housenumber')} {row.get('streetname')}") == desired]
+            if len(matches) == 1:
+                building_row = matches[0]
+    building_id = (building_row or {}).get("buildingid")
+    if not building_id:
+        return {"lookup_status": "no_match", "lookup_refreshed_at": utc_now_iso(), "parser_version": PARSER_VERSION,
+                "building_address": listing.get("address_normalized") or listing.get("address_raw"),
+                "borough_resolved": normalize_borough(geo.get("resolved_borough")), "bbl": bbl or None,
+                "notes": "No individual HPD building could be identified."}
+    bin_value = valid_bin(building_row.get("bin"))
+    unique_lot = len(lot_rows) == 1 and lot_rows[0].get("buildingid") == building_id
+    registration_rows = socrata_request(DATASETS["registrations"], {
+        "$select": "registrationid,lastregistrationdate,zip,bin", "$where": f"buildingid='{building_id}'",
+        "$order": "lastregistrationdate DESC", "$limit": "1"})
+    registration_row = registration_rows[0] if registration_rows else None
+    complaints_where = f"building_id='{building_id}' AND received_date >= '{LOOKBACK_START}'"
+    complaint_count = count_query(DATASETS["complaints"], complaints_where, "count(distinct complaint_id)")
 
-    building_id = str((building_row or {}).get("buildingid") or "").strip()
-
-    registration_where = None
-    if bin_value:
-        registration_where = f"bin='{bin_value}'"
-    elif building_where:
-        registration_where = building_where
-
-    registration_row = None
-    if registration_where:
-        registration_rows = socrata_request(
-            DATASETS["registrations"],
-            {
-                "$select": "registrationid,lastregistrationdate,zip,bin",
-                "$where": registration_where,
-                "$order": "lastregistrationdate DESC",
-                "$limit": "1",
-            },
-        )
-        registration_row = registration_rows[0] if registration_rows else None
-
-    complaints_where = None
-    if building_id:
-        complaints_where = f"building_id='{building_id}' AND received_date >= '{LOOKBACK_START}'"
-    elif complaint_where:
-        complaints_where = f"{complaint_where} AND received_date >= '{LOOKBACK_START}'"
-
-    complaint_count = count_query(DATASETS["complaints"], complaints_where) if complaints_where else 0
-
-    violations_base = None
-    if building_id:
-        violations_base = f"buildingid='{building_id}'"
-    elif building_where:
-        violations_base = building_where
+    violations_base = f"buildingid='{building_id}'"
 
     total_violations = 0
     open_violations = 0
@@ -495,7 +610,7 @@ def live_reference_from_sources(listing: dict[str, Any], geo: dict[str, Any]) ->
         )
         open_violations = count_query(
             DATASETS["violations"],
-            f"{violations_base} AND currentstatus NOT LIKE '%CLOSED%' AND currentstatus NOT LIKE '%DISMISSED%'",
+            f"{violations_base} AND violationstatus='Open'",
         )
         serious_violations = count_query(
             DATASETS["violations"],
@@ -503,21 +618,14 @@ def live_reference_from_sources(listing: dict[str, Any], geo: dict[str, Any]) ->
         )
         serious_open_violations = count_query(
             DATASETS["violations"],
-            f"{violations_base} AND class='C' AND currentstatus NOT LIKE '%CLOSED%' AND currentstatus NOT LIKE '%DISMISSED%'",
+            f"{violations_base} AND class='C' AND violationstatus='Open'",
         )
 
-    litigation_where = None
-    if bbl:
-        litigation_where = f"bbl='{bbl}' AND caseopendate >= '{LOOKBACK_START}'"
-    elif bin_value:
-        litigation_where = f"bin='{bin_value}' AND caseopendate >= '{LOOKBACK_START}'"
-    elif building_id:
-        litigation_where = f"buildingid='{building_id}' AND caseopendate >= '{LOOKBACK_START}'"
-    litigation_count = count_query(DATASETS["litigation"], litigation_where) if litigation_where else 0
-
-    heat_count = 0
-    bedbug_count = 0
-    if bbl:
+    litigation_where = f"buildingid='{building_id}' AND caseopendate >= '{LOOKBACK_START}'"
+    litigation_count = count_query(DATASETS["litigation"], litigation_where)
+    heat_count = None
+    bedbug_count = None
+    if unique_lot:
         heat_count = count_query(
             DATASETS["complaints_311"],
             f"bbl='{bbl}' AND complaint_type='HEAT/HOT WATER' AND created_date >= '{LOOKBACK_START}'",
@@ -565,7 +673,9 @@ def live_reference_from_sources(listing: dict[str, Any], geo: dict[str, Any]) ->
             ),
         }
 
-    lookup_status = "matched" if (building_row or registration_row or bbl or bin_value) else "no_match"
+    more_records = fetch_more_records(str(building_id), bin_value, bbl, unique_lot)
+
+    lookup_status = "matched"
     notes = (
         "Building joined through NYC GeoSearch with BBL/BIN-first lookups. "
         "Building-health counts are from HPD and NYC Open Data; unit-level status remains unconfirmed."
@@ -579,6 +689,8 @@ def live_reference_from_sources(listing: dict[str, Any], geo: dict[str, Any]) ->
             or listing.get("address_raw")
         ),
         "lookup_status": lookup_status,
+        "record_evidence_version": EVIDENCE_VERSION,
+        "single_building_lot": unique_lot,
         "lookup_source": "nyc_geosearch_plus_open_data",
         "lookup_refreshed_at": utc_now_iso(),
         "parser_version": PARSER_VERSION,
@@ -619,28 +731,21 @@ def live_reference_from_sources(listing: dict[str, Any], geo: dict[str, Any]) ->
             else f"{litigation_count} housing-litigation record(s) found in the last 3 years"
         ),
         "notes": notes,
+        **more_records,
     }
 
 
 def cache_key_for(reference: dict[str, Any]) -> str | None:
-    if reference.get("bbl"):
-        return f"bbl:{reference['bbl']}"
-    if reference.get("bin"):
-        return f"bin:{reference['bin']}"
-    if reference.get("building_address"):
-        return f"addr:{canonical_text(reference['building_address'])}"
-    return None
+    if value := valid_bin(reference.get("bin")):
+        return f"bin:{value}"
+    return address_key(normalize_borough(reference.get("borough_resolved")), reference.get("building_address"))
 
 
 def listing_cache_key(listing: dict[str, Any], geo: dict[str, Any]) -> str | None:
-    if geo.get("bbl"):
-        return f"bbl:{geo['bbl']}"
-    if geo.get("bin"):
-        return f"bin:{geo['bin']}"
-    building_key = building_address(listing.get("address_normalized") or listing.get("address_raw"))
-    if building_key:
-        return f"addr:{canonical_text(building_key)}"
-    return None
+    if value := valid_bin(geo.get("bin")):
+        return f"bin:{value}"
+    borough = normalize_borough(geo.get("resolved_borough") or listing.get("borough"))
+    return address_key(borough, listing.get("address_normalized") or listing.get("address_raw"))
 
 
 def should_refresh(listing: dict[str, Any]) -> tuple[bool, str]:
@@ -665,7 +770,7 @@ def refresh_record(listing: dict[str, Any], cache: dict[str, Any]) -> dict[str, 
 
     geo = geosearch_lookup(listing)
     cache_key = listing_cache_key(listing, geo)
-    if cache_key:
+    if cache_key and geo.get("lookup_status") == "matched":
         cached = cache.get(cache_key)
         if isinstance(cached, dict) and cache_is_fresh(cached):
             return {**cached, "lookup_cache_status": "hit"}
@@ -678,10 +783,16 @@ def refresh_record(listing: dict[str, Any], cache: dict[str, Any]) -> dict[str, 
             "lookup_refreshed_at": utc_now_iso(),
             "parser_version": PARSER_VERSION,
             "geosearch_query": geo.get("query_text"),
-            "notes": "GeoSearch could not confidently resolve the listing address.",
+            "notes": (
+                "New Jersey listing: New York City building records do not apply, "
+                "and New Jersey publishes no equivalent open record."
+                if geo.get("match_type") == "not_applicable_new_jersey"
+                else "GeoSearch could not confidently resolve the listing address."
+            ),
         }
     else:
         reference = live_reference_from_sources(listing, geo)
+        reference["input_address"] = listing.get("address_normalized") or listing.get("address_raw")
 
     key = cache_key_for(reference) or cache_key
     if key:

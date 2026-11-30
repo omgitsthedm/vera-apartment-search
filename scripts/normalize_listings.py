@@ -22,6 +22,7 @@ from workflow_support import (
     parse_bool,
     parse_float,
     parse_string_list,
+    plausible_square_feet,
     read_json,
     relocated_path,
     stable_hash,
@@ -85,7 +86,9 @@ BROKER_FEE_CUES = {
 }
 
 
-from config.nta_lookup import in_target_area, neighborhood_matches, resolve_neighborhood
+from config.nta_lookup import (
+    JERSEY_LABEL, in_evaluation_area, in_target_area, jersey_town_at, neighborhood_matches, resolve_neighborhood,
+)
 
 
 def cheap_filter_status(listing: dict[str, Any], preferences: dict[str, Any]) -> tuple[bool, list[str]]:
@@ -113,7 +116,7 @@ def cheap_filter_status(listing: dict[str, Any], preferences: dict[str, Any]) ->
     # the hard filter applies the actual criteria with actual data.
     prefiltered_source = str(listing.get("source_name") or "") == "email_alerts"
 
-    if allowed_neighborhoods and not in_target_area(listing, allowed_neighborhoods):
+    if allowed_neighborhoods and not in_evaluation_area(listing, preferences):
         if not (prefiltered_source and not listing.get("neighborhood")):
             failures.append("outside target neighborhoods")
     if rent is None or (max_rent is not None and rent > max_rent):
@@ -209,7 +212,7 @@ def normalize_record(source_name: str, record: dict[str, Any], captured_at: str,
     rent = parse_float(first_present(record, "price", "rent"))
     beds = parse_float(first_present(record, "beds", "bedrooms"))
     baths = parse_float(first_present(record, "baths", "bathrooms"))
-    square_feet = parse_float(first_present(record, "square_feet", "sqft"))
+    square_feet = plausible_square_feet(first_present(record, "square_feet", "sqft"))
     contact_phone = first_present(record, "contact_phone", "phone", "contactPhone")
     contact_email = first_present(record, "contact_email", "email", "contactEmail")
     contact_name = first_present(record, "contact_name", "contactName")
@@ -251,6 +254,14 @@ def normalize_record(source_name: str, record: dict[str, Any], captured_at: str,
     # Convert to display form (capitalize)
     borough_display = resolved_borough.title() if resolved_borough else None
     borough_inferred = resolved_borough is not None and not normalize_borough(raw_borough)
+
+    # New Jersey has no borough. The first real run of the Jersey feed came out
+    # with borough None, because none of the borough tables know the state. A
+    # pin inside a covered town settles it, and wins over any New York guess
+    # the ZIP or neighbourhood tables made above.
+    if jersey_town_at(first_present(record, "lat", "latitude"), first_present(record, "lon", "lng", "longitude")):
+        borough_display = JERSEY_LABEL
+        borough_inferred = str(raw_borough or "").strip().lower() != JERSEY_LABEL.lower()
 
     listing_uid = f"listing-{stable_hash(source_name, source_listing_id(source_name, record), first_present(record, 'url', 'listingUrl'))}"
     prior = history.get(listing_uid, {})

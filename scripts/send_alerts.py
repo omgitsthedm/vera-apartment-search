@@ -22,6 +22,9 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from config.nta_lookup import evaluates_whole_coverage, in_target_area  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 SNAPSHOT = ROOT / "snapshots" / "latest_snapshot.json"
 CONFIG = ROOT / "configs" / "alerts.json"
@@ -86,6 +89,11 @@ def full_pool(snap: dict) -> list[dict]:
 
 
 def is_full_fit(rec: dict, cfg: dict, max_rent: float) -> bool:
+    if rec.get("listing_confidence_band") == "low":
+        return False
+    if str(rec.get("borough", "")).lower() != "new jersey" and (rec.get("record_evidence_version") != 2 or
+            rec.get("hpd_risk_score") is None or rec.get("dob_risk_score") is None):
+        return False
     if str(rec.get("recommendation") or "").lower() not in cfg["recommendations"]:
         return False
     if (rec.get("overall_score") or 0) < cfg["min_overall_score"]:
@@ -214,6 +222,12 @@ def main() -> int:
 
     state = read_json(STATE, {})
     fits = [r for r in full_pool(snap) if is_full_fit(r, cfg, max_rent)]
+    # These alerts are David's own. When the engine judges the whole public
+    # coverage, a Bronx listing can be a full fit for the product without being
+    # somewhere he is hunting, so his inbox keeps to his own target list.
+    targets = list(prefs.get("neighborhoods") or [])
+    if targets and evaluates_whole_coverage(prefs):
+        fits = [r for r in fits if in_target_area(r, targets)]
     fresh = [r for r in fits if r.get("listing_uid") not in state]
     if not fresh:
         print(f"[alerts] {len(fits)} full-fit, 0 new — no email")

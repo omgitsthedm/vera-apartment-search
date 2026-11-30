@@ -10,6 +10,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from config.record_identity import EVIDENCE_VERSION, MORE_RECORD_FIELDS, address_key, valid_bin
 from config.paths import (VERA_ROOT as ROOT, CONFIG_DIR as CONFIG_ROOT, DEDUPED_DIR as DEDUPED_ROOT,
     ENRICHED_DIR as ENRICHED_ROOT, LOG_DIR as LOG_ROOT, LEGACY_STATE_DIR as STATE_ROOT,
     REFERENCE_DIR as REFERENCE_ROOT, WATCHLIST_DIR as WATCHLIST_ROOT)
@@ -19,6 +20,8 @@ from workflow_support import (
     building_address,
     canonical_text,
     classify_record_link,
+    normalize_borough,
+    infer_borough,
     ensure_dir,
     latest_file,
     parse_float,
@@ -300,7 +303,7 @@ def load_deduped_rows() -> list[dict[str, Any]]:
     return read_json(path, default=[])
 
 
-from config.nta_lookup import in_target_area, neighborhood_matches
+from config.nta_lookup import in_evaluation_area, in_target_area, is_jersey_listing, neighborhood_matches
 
 
 def evaluate_hard_filters(listing: dict[str, Any], preferences: dict[str, Any]) -> tuple[bool, list[str]]:
@@ -312,9 +315,8 @@ def evaluate_hard_filters(listing: dict[str, Any], preferences: dict[str, Any]) 
     # Side" into "upper e side", which nothing then matches. The same bug
     # sat in both gates, so a listing that somehow cleared the cheap filter
     # was rejected again here.
-    neighborhoods = list(preferences.get("neighborhoods", []))
     listing_neighborhood = canonical_text(listing.get("neighborhood"))
-    if not in_target_area(listing, neighborhoods):
+    if not in_evaluation_area(listing, preferences):
         # Bridge mode is more lenient on neighborhood — still note it but don't hard-reject
         if search_mode != SEARCH_MODE_BRIDGE:
             reasons.append("outside target neighborhood")
@@ -338,48 +340,52 @@ def evaluate_hard_filters(listing: dict[str, Any], preferences: dict[str, Any]) 
 
 
 def build_reference_index(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    index: dict[str, dict[str, Any]] = {}
+    index = {}
+    ambiguous = set()
     for row in rows:
-        building_key = canonical_text(row.get("building_address"))
-        if building_key:
-            index[f"addr:{building_key}"] = row
-        if row.get("bbl"):
-            index[f"bbl:{row['bbl']}"] = row
-        if row.get("bin"):
-            index[f"bin:{row['bin']}"] = row
-    return index
+        if row.get("lookup_status") != "matched" or row.get("record_evidence_version") != EVIDENCE_VERSION or not row.get("buildingid"):
+            continue
+        borough = normalize_borough(row.get("borough_resolved") or row.get("resolved_borough"))
+        keys = [address_key(borough, row.get(field)) for field in ("input_address", "building_address")]
+        if value := valid_bin(row.get("bin")):
+            keys.append(f"bin:{value}")
+        for key in filter(None, keys):
+            if key in index and index[key]["buildingid"] != row["buildingid"]:
+                ambiguous.add(key)
+            else:
+                index[key] = row
+    return {key: row for key, row in index.items() if key not in ambiguous}
 
 
 def merged_reference_index() -> dict[str, dict[str, Any]]:
-    seed_rows = read_json(REFERENCE_ROOT / "public_records_seed.json", default=[])
-    live_rows = read_json(REFERENCE_ROOT / "current_public_records_live.json", default=[])
-    seed_index = build_reference_index(seed_rows)
-    merged = dict(seed_index)
-    for row in live_rows:
-        key = canonical_text(row.get("building_address"))
-        if not key or row.get("lookup_status") != "matched":
+    live = read_json(REFERENCE_ROOT / "current_public_records_live.json", default=[])
+    index = build_reference_index(live)
+    # Carry supplementary stabilization evidence only onto an independently identified building.
+    for seed in read_json(REFERENCE_ROOT / "public_records_seed.json", default=[]):
+        seed_borough = normalize_borough(seed.get("borough_resolved") or seed.get("resolved_borough") or seed.get("borough"))
+        seed_key = address_key(seed_borough, seed.get("building_address"))
+        by_address = index.get(seed_key)
+        value = valid_bin(seed.get("bin"))
+        by_bin = index.get(f"bin:{value}") if value else None
+        if by_bin and by_address and by_bin is not by_address:
             continue
-        merged[f"addr:{key}"] = {**seed_index.get(f"addr:{key}", {}), **row}
-        if row.get("bbl"):
-            merged[f"bbl:{row['bbl']}"] = merged[f"addr:{key}"]
-        if row.get("bin"):
-            merged[f"bin:{row['bin']}"] = merged[f"addr:{key}"]
-    return merged
+        record = by_bin or by_address
+        if record and (not seed.get("buildingid") or str(seed["buildingid"]) == str(record["buildingid"])):
+            for field in ("rent_stabilized_reference_hit", "rent_stabilized_reference_source", "building_age_band"):
+                if seed.get(field) is not None:
+                    record.setdefault(field, seed[field])
+    return index
 
 
 def reference_for_listing(listing: dict[str, Any], reference_index: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
-    candidates = []
-    if listing.get("bbl"):
-        candidates.append(f"bbl:{listing['bbl']}")
-    if listing.get("bin"):
-        candidates.append(f"bin:{listing['bin']}")
-    building_key = canonical_text(building_address(listing.get("address_normalized") or listing.get("address_raw")))
-    if building_key:
-        candidates.append(f"addr:{building_key}")
-    for key in candidates:
-        if key in reference_index:
-            return reference_index[key]
-    return None
+    borough = normalize_borough(listing.get("borough")) or infer_borough(listing.get("neighborhood"), listing.get("zip"))
+    key = address_key(borough, listing.get("address_normalized") or listing.get("address_raw"))
+    by_address = reference_index.get(key)
+    value = valid_bin(listing.get("bin"))
+    by_bin = reference_index.get(f"bin:{value}") if value else None
+    if by_bin and by_address and by_bin["buildingid"] != by_address["buildingid"]:
+        return None
+    return by_address if key else by_bin
 
 
 def load_watchlist_set(rows: list[dict[str, Any]], key: str) -> dict[str, dict[str, Any]]:
@@ -623,6 +629,14 @@ def rent_stabilization_signal(
     reference: dict[str, Any] | None,
     listing: dict[str, Any] | None = None,
 ) -> tuple[str, str, str]:
+    if listing and is_jersey_listing(listing):
+        # Rent stabilization is New York law. Across the river the question is
+        # the town's own rent control ordinance, which no feed here can answer.
+        return (
+            "unclear", "low",
+            "New Jersey listing: New York rent stabilization does not apply. "
+            "Ask the town's rent control office whether this unit is covered.",
+        )
     if not reference:
         return "unclear", "low", "No public-record match yet."
     if reference.get("rent_stabilized_reference_hit"):
@@ -753,7 +767,10 @@ def verify_before_applying(listing: dict[str, Any], reference: dict[str, Any] | 
     ]
     if record_status != "matched_public_records":
         checklist.append("Verify the full street address independently before sharing personal information.")
-    if listing.get("rent_stabilized_signal") in ("possible", "likely"):
+    if is_jersey_listing(listing):
+        checklist.append("Ask the town's rent control office whether the unit is covered and what its legal rent is.")
+        checklist.append("Ask for the landlord's New Jersey registration statement, which names the owner.")
+    elif listing.get("rent_stabilized_signal") in ("possible", "likely"):
         checklist.append("Ask for the rent history and whether the unit is rent stabilized.")
     if float(listing.get("heat_hot_water_complaints_3y") or 0) > 0:
         checklist.append("Ask about the building's heat and hot-water complaint history.")
@@ -819,8 +836,11 @@ def _main_impl() -> int:
 
         stabilized_signal, stabilized_confidence, stabilized_notes = rent_stabilization_signal(reference, listing)
         owner_name = reference.get("owner_name") if reference else listing.get("owner_name")
-        hpd_score = hpd_risk_score(reference)
-        dob_score = dob_risk_score(reference)
+        measured = reference and all(reference.get(key) is not None for key in (
+            "hpd_complaints_3y", "hpd_open_violations", "serious_open_violations", "litigation_count_3y",
+            "heat_hot_water_complaints_3y", "bedbug_reports_3y"))
+        hpd_score = hpd_risk_score(reference) if measured else None
+        dob_score = dob_risk_score(reference) if reference else None
         record_status = verification_status(listing, reference, qualified)
         neighborhood_verified, neighborhood_verification_note = neighborhood_verified_by_map(listing, reference)
         # Map beats hint: when GeoSearch confidently resolved the building
@@ -980,6 +1000,10 @@ def _main_impl() -> int:
             "neighborhood_confidence": neighborhood_confidence,
             "geography_flags": geography_flags,
             "verification_status": record_status,
+            "record_evidence_version": reference.get("record_evidence_version") if reference else None,
+            "hpd_open_violations": reference.get("hpd_open_violations") if reference else None,
+            "hpd_complaints_3y": reference.get("hpd_complaints_3y") if reference else None,
+            "owner_source": reference.get("owner_source") if reference else None,
             "verification_confidence": verification_conf,
             "address_confidence": address_conf,
             "source_quality_confidence": source_quality_conf,
@@ -996,10 +1020,10 @@ def _main_impl() -> int:
             "possible_rent_control_candidate_note": rent_control_note,
             "hpd_risk_score": hpd_score,
             "dob_risk_score": dob_score,
-            "heat_hot_water_complaints_3y": reference.get("heat_hot_water_complaints_3y") if reference else 0,
-            "bedbug_reports_3y": reference.get("bedbug_reports_3y") if reference else 0,
-            "serious_violations_3y": reference.get("serious_violations_3y") if reference else 0,
-            "serious_open_violations": reference.get("serious_open_violations") if reference else 0,
+            "heat_hot_water_complaints_3y": reference.get("heat_hot_water_complaints_3y") if reference else None,
+            "bedbug_reports_3y": reference.get("bedbug_reports_3y") if reference else None,
+            "serious_violations_3y": reference.get("serious_violations_3y") if reference else None,
+            "serious_open_violations": reference.get("serious_open_violations") if reference else None,
             "court_signal": reference.get("court_signal") if reference else "no record match",
             "registration_signal": reference.get("registration_signal") if reference else None,
             "public_record_id": f"record-{stable_hash(building_key, owner_name)}" if reference else None,
@@ -1007,6 +1031,8 @@ def _main_impl() -> int:
             "public_record_lookup_source": reference.get("lookup_source") if reference else None,
             "public_record_lookup_status": reference.get("lookup_status") if reference else None,
             "litigation_count_3y": reference.get("litigation_count_3y") if reference else None,
+            # More on the record: copied through for the renter to read. Never scored.
+            **{key: reference.get(key) for key in MORE_RECORD_FIELDS if reference and reference.get(key) is not None},
             "record_link_confidence": record_link_confidence,
             "geosearch_match_confidence": reference.get("geosearch_match_confidence") if reference else None,
             "geosearch_match_type": reference.get("geosearch_match_type") if reference else None,

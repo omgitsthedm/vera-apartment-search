@@ -6,13 +6,29 @@ verified: 2026-08-16
 
 # Operate and recover VERA
 
-VERA has one public home at [littlefightnyc.com/vera](https://littlefightnyc.com/vera/) and one separate engine for private processing. Use this document to route work, verify a release, recover either side, and avoid restoring the retired standalone dashboard.
+VERA has one public home at [littlefightnyc.com/vera](https://littlefightnyc.com/vera/) and one separate engine for private processing. The website stays public and is the product. The iPhone app (`/Users/davidmarsh/Code/Personal/vera-ios`) reads the same public feed as the website. VERA has no accounts and no private service (David's direction, 2026-11-28). Use this document to route work, verify a release, recover either side, and avoid restoring the retired standalone dashboard.
 
 ## Objective and audience
 
 This reference is for an AI agent or human operator taking over VERA across repositories. VERA is David's Little Fight NYC product and public software demo, not a client project. It discovers and ranks New York City apartment listings, explains its evidence, and never contacts landlords or submits applications.
 
-The public Atlas scope is Manhattan, Brooklyn, Queens, and the Bronx, centered near downtown Manhattan. It excludes Staten Island, New Jersey, Nassau, and Suffolk from the browser product. Do not widen that product geography without David's approval.
+The public scope is all five boroughs plus the nine New Jersey towns that face Manhattan across the Hudson: Jersey City, Hoboken, Weehawken, Union City, West New York, Guttenberg, North Bergen, Edgewater, and Fort Lee. David approved this widening on 2026-11-27; before that the scope was Manhattan, Brooklyn, Queens, and the Bronx. It still excludes the rest of New Jersey, Nassau, and Suffolk. Do not widen that product geography further without David's approval.
+
+The engine judges every listing inside that coverage (`"evaluation_scope": "coverage"` in `configs/user_preferences.json`). The private target-neighborhood list in the same file is unchanged and keeps two jobs: it earns the search-fit points, and David's own email alerts (`scripts/send_alerts.py`) go out only for it. Setting the scope to `"neighborhoods"`, or removing the key, restores the older behaviour in which only the private list was judged. Do not change the target list, the scoring weights, or the scope without David's approval.
+
+A Staten Island listing is a New York City listing: GeoSearch, HPD, DOB and 311 all cover it, and it can earn a recommendation. A New Jersey listing cannot. NYC GeoSearch and HPD stop at the river, New Jersey publishes no open record the engine can match, and a recommendation requires a matched building. The engine never sends a New Jersey address to NYC GeoSearch (`is_jersey_listing` in `config/nta_lookup.py`), and a New Jersey listing tops out at "manual review" with the reason printed on it.
+
+A listing's station is chosen by the shore it stands on (`config/transit_reach.py`): PATH and the Hudson-Bergen Light Rail for New Jersey, the Staten Island Railway for Staten Island, the subway elsewhere. A straight line does not see the Hudson or the Narrows, and before this a Hoboken listing was offered a walk to the 1 train.
+
+The live website still admits only the original four boroughs to its Atlas (`ATLAS_BOROUGH_CODES` in `vera-geo.js`) and applies New York money and law text to every listing. The matching website change is in progress on the branch `claude/vera-coverage-20261127` of `omgitsthedm/littlefightnyc-website`, not merged and not deployed.
+
+Release order: the engine first, then the website, then the iPhone app.
+
+1. The engine ships first. A matched building row now carries `record_evidence_version` 2 (`EVIDENCE_VERSION` in `config/record_identity.py`). The website's and the app's new rule counts a building record as matched only when the row carries that version, and the live feed carries no version yet. A website released before a version-2 edition would show every listing as unverified.
+2. After the engine has published a version-2 edition to the `feed` branch, release the website.
+3. The iPhone app follows the website.
+
+Keep the gap between steps 1 and 2 short. Until the website ships, New Jersey rows reach the live site's other views framed in New York terms.
 
 VERA must add no dedicated hosting bill. Its public app shares Little Fight NYC's existing Netlify property, and its sanitized feed uses the public engine repository's GitHub Actions allowance.
 
@@ -44,6 +60,8 @@ The browser may read only these first-party endpoints:
 - `https://littlefightnyc.com/vera/data/archive.json`
 - `https://littlefightnyc.com/vera/data/meta.json`
 
+The iPhone app reads the same public feed. Nothing is published to an account service, and no listing request needs a sign-in.
+
 Unfiltered source payloads, owner-only fields, contacts, notes, credentials, logs, local environment files, and private engine state must not enter the website repository, Netlify, the `feed` branch, or this handoff. `scripts/public_lens.py` is the single transformation boundary. `audit_public_payload()` must pass before publication.
 
 The engine GitHub repository is public. The 2026-08-10 review confirmed that tracked `configs/user_preferences.json` contains search criteria and `configs/alerts.json` contains the published Little Fight operational identity plus alert thresholds. Neither file contains a credential field or secret pattern. Treat those settings as public source, not private runtime state.
@@ -69,7 +87,7 @@ Never run `netlify deploy --prod`, restore a dedicated VERA Netlify project, add
 
 ### Sanitized feed
 
-`.github/workflows/sanctioned-cloud-sweep.yml` runs the cloud-safe engine, applies the privacy lens, and force-pushes only the three public files to the orphan `feed` branch. It uses the automatic `GITHUB_TOKEN`. Local engine jobs write `publish_status: external`; they never sync or deploy a dashboard.
+`.github/workflows/sanctioned-cloud-sweep.yml` runs the cloud-safe engine, applies the privacy lens, and force-pushes only the three public files to the orphan `feed` branch. It uses the automatic `GITHUB_TOKEN` and no other credential. It uploads no snapshot artifact, because the snapshot is the pre-lens file and this repository is public. Local engine jobs write `publish_status: external`; they never sync or deploy a dashboard.
 
 ## Schedules
 
@@ -100,6 +118,8 @@ python3 tests/test_source_honesty.py
 python3 tests/test_neighborhood_gate.py
 python3 tests/test_public_product_boundary.py
 ```
+
+CI (`.github/workflows/ci.yml`) also runs `tests/test_coverage_scope.py`, `tests/test_record_identity.py`, `tests/test_public_feed_health.py`, and `tests/test_publish_cloud_feed.py`.
 
 The public-product boundary check enforces one public app, no retired deploy entrypoints, no hourly runner, the exact active schedule templates, and this handoff's canonical markers.
 
@@ -138,7 +158,7 @@ The website repair includes:
 - Application and CSS query version `v61` and Progressive Web App shell cache
   `vera-shell-v14`; the map remains `v60`
 
-The engine repair is `4ab12e8c845848854518f2b10f42a22952dc0c3e`, the merge of the four-borough public-scope change. `scripts/public_lens.py` is the canonical geography authority for the public payload. New York City Neighborhood Tabulation Area polygons resolve a valid coordinate pair before a source borough label. A listing outside Manhattan, Brooklyn, Queens, or the Bronx, with invalid or incomplete coordinates, or without an approved borough when it has no coordinates, cannot reach any public listing surface. The lens then writes the resolved borough back to the sanitized record, and `audit_public_payload()` rejects a mismatch.
+The engine repair is `4ab12e8c845848854518f2b10f42a22952dc0c3e`, the merge of the four-borough public-scope change. `scripts/public_lens.py` is the canonical geography authority for the public payload. New York City Neighborhood Tabulation Area polygons resolve a valid coordinate pair before a source borough label. A listing outside the public scope (as of 2026-11-27: the five boroughs, or a covered New Jersey town resolved from its coordinates through `config/geo/nj_shore_towns.json`), with invalid or incomplete coordinates, or without an approved borough when it has no coordinates, cannot reach any public listing surface. New Jersey is never admitted on a label alone. The lens then writes the resolved borough back to the sanitized record, and `audit_public_payload()` rejects a mismatch.
 
 The browser checks this contract again before rendering Atlas. This second check protects visitors from stale or malformed feed data. It does not replace the engine lens or permit the browser to access private data.
 

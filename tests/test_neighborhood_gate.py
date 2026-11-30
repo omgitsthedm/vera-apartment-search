@@ -126,6 +126,10 @@ def test_the_gate_end_to_end() -> None:
     sys.modules["nl"] = nl
     spec.loader.exec_module(nl)
     prefs = json.loads((ROOT / "configs" / "user_preferences.json").read_text())
+    # These checks are about the private target-list gate. Since 2026-11-27 the
+    # shipped preferences also judge the whole public coverage, which is tested
+    # in test_coverage_scope.py; pin this test to the private gate it describes.
+    prefs["evaluation_scope"] = "neighborhoods"
 
     def rec(**kw):
         d = {"source_name": "craigslist", "rent": 2200, "beds": 1.0,
