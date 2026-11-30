@@ -168,13 +168,13 @@ def read_json_url(url: str, timeout: int = 30, attempts: int = 4) -> Any:
     raise last_exc if last_exc else RuntimeError(f"unreachable: {url}")
 
 
-def socrata_request(url: str, params: dict[str, str]) -> list[dict[str, Any]]:
+def socrata_request(url: str, params: dict[str, str], *, timeout: int = 30, attempts: int = 4) -> list[dict[str, Any]]:
     query = urllib.parse.urlencode(params, quote_via=urllib.parse.quote)
-    return read_json_url(f"{url}?{query}")
+    return read_json_url(f"{url}?{query}", timeout=timeout, attempts=attempts)
 
 
-def count_query(url: str, where_clause: str, expression: str = "count(*)") -> int:
-    rows = socrata_request(url, {"$select": f"{expression} as n", "$where": where_clause})
+def count_query(url: str, where_clause: str, expression: str = "count(*)", **request_options: int) -> int:
+    rows = socrata_request(url, {"$select": f"{expression} as n", "$where": where_clause}, **request_options)
     return int(rows[0]["n"])
 
 
@@ -201,6 +201,14 @@ def equipment_violation_counts(rows: list[dict[str, Any]]) -> tuple[int, int]:
     return elevator, boiler
 
 
+# The extra records are shown, never scored, so they must never hold the sweep up. Each is
+# asked once with a short wait. A source that fails this many times in a row is left alone
+# for the rest of the run; its fields stay absent and fill in on a later sweep.
+MORE_REQUEST = {"timeout": 12, "attempts": 1}
+MORE_SOURCE_STRIKES = 3
+_more_failures: dict[str, int] = {}
+
+
 def fetch_more_records(building_id: str, bin_value: str | None, bbl: str | None, unique_lot: bool) -> dict[str, Any]:
     """Seven more city records about one building. Each source is asked on its own:
     a source that fails leaves its fields absent (unknown), never zero, and never
@@ -213,21 +221,28 @@ def fetch_more_records(building_id: str, bin_value: str | None, bbl: str | None,
     bin_value = valid_bin(bin_value)
 
     def ask(name: str, fill) -> None:
+        if _more_failures.get(name, 0) >= MORE_SOURCE_STRIKES:
+            return
         try:
             fill()
+            _more_failures[name] = 0
         except Exception as exc:  # one slow city endpoint must not cost the building its record
-            print(f"[records] more-record source {name} failed for building {building_id}: {type(exc).__name__}")
+            _more_failures[name] = _more_failures.get(name, 0) + 1
+            if _more_failures[name] == MORE_SOURCE_STRIKES:
+                print(f"[records] more-record source {name} is not answering; skipping it for the rest of this run")
+            else:
+                print(f"[records] more-record source {name} failed for building {building_id}: {type(exc).__name__}")
 
     def evictions() -> None:
         if bin_value:
             out["evictions_3y"] = count_query(
                 DATASETS["evictions"],
-                f"bin='{bin_value}' AND residential_commercial_ind='Residential' AND executed_date >= '{LOOKBACK_START}'")
+                f"bin='{bin_value}' AND residential_commercial_ind='Residential' AND executed_date >= '{LOOKBACK_START}'", **MORE_REQUEST)
 
     def bedbugs() -> None:
         rows = socrata_request(DATASETS["bedbug_filings"], {
             "$select": "infested_dwelling_unit_count,filing_date", "$where": f"building_id='{building_id}'",
-            "$order": "filing_date DESC", "$limit": "1"})
+            "$order": "filing_date DESC", "$limit": "1"}, **MORE_REQUEST)
         if rows and str(rows[0].get("infested_dwelling_unit_count") or "").isdigit():
             out["bedbug_filing_infested_units"] = int(rows[0]["infested_dwelling_unit_count"])
             out["bedbug_filing_date"] = _day(rows[0].get("filing_date"))
@@ -237,7 +252,7 @@ def fetch_more_records(building_id: str, bin_value: str | None, bbl: str | None,
             return
         rows = socrata_request(DATASETS["rodent_inspections"], {
             "$select": "result,inspection_date", "$where": f"bin='{bin_value}' AND inspection_type='Initial'",
-            "$order": "inspection_date DESC", "$limit": "1"})
+            "$order": "inspection_date DESC", "$limit": "1"}, **MORE_REQUEST)
         if rows and rows[0].get("result"):
             out["rodent_inspection_result"] = str(rows[0]["result"])
             out["rodent_inspection_date"] = _day(rows[0].get("inspection_date"))
@@ -246,14 +261,14 @@ def fetch_more_records(building_id: str, bin_value: str | None, bbl: str | None,
         if not bin_value:
             return
         rows = socrata_request(DATASETS["dob_violations"], {
-            "$select": "violation_type,violation_category", "$where": f"bin='{bin_value}'", "$limit": "1000"})
+            "$select": "violation_type,violation_category", "$where": f"bin='{bin_value}'", "$limit": "1000"}, **MORE_REQUEST)
         out["elevator_violations_open"], out["boiler_violations_open"] = equipment_violation_counts(rows)
 
     def lead() -> None:
         # The full phrase: a bare "LEAD" also matches "DOOR LEADING TO BASEMENT".
         out["lead_violations_open"] = count_query(
             DATASETS["violations"],
-            f"buildingid='{building_id}' AND violationstatus='Open' AND novdescription like '%LEAD-BASED PAINT%'")
+            f"buildingid='{building_id}' AND violationstatus='Open' AND novdescription like '%LEAD-BASED PAINT%'", **MORE_REQUEST)
 
     def liens() -> None:
         # The lien sale list is kept by tax lot, so it is read only when the lot holds one building.
@@ -263,7 +278,7 @@ def fetch_more_records(building_id: str, bin_value: str | None, bbl: str | None,
         rows = socrata_request(DATASETS["tax_liens"], {
             "$select": "month,cycle,water_debt_only",
             "$where": f"borough='{borough_id}' AND block='{block}' AND lot='{lot}'",
-            "$order": "month DESC", "$limit": "1"})
+            "$order": "month DESC", "$limit": "1"}, **MORE_REQUEST)
         if rows and len(str(rows[0].get("month") or "")) >= 7:
             out["tax_lien_list_month"] = str(rows[0]["month"])[:7]
             out["tax_lien_list_cycle"] = str(rows[0].get("cycle") or "Lien sale list")
@@ -272,11 +287,11 @@ def fetch_more_records(building_id: str, bin_value: str | None, bbl: str | None,
     def enforcement() -> None:
         rows = socrata_request(DATASETS["alternative_enforcement"], {
             "$select": "current_status,aep_start_date", "$where": f"building_id='{building_id}'",
-            "$order": "aep_start_date DESC", "$limit": "1"})
+            "$order": "aep_start_date DESC", "$limit": "1"}, **MORE_REQUEST)
         if rows and rows[0].get("current_status"):
             out["aep_status"] = str(rows[0]["current_status"])
             out["aep_since"] = _day(rows[0].get("aep_start_date"))
-        out["conh_listed"] = count_query(DATASETS["harassment_list"], f"building_id='{building_id}'") > 0
+        out["conh_listed"] = count_query(DATASETS["harassment_list"], f"building_id='{building_id}'", **MORE_REQUEST) > 0
 
     for name, fill in (("evictions", evictions), ("bedbug filings", bedbugs), ("rodent inspections", rodents),
                        ("dob equipment", equipment), ("lead paint", lead), ("tax liens", liens), ("enforcement lists", enforcement)):
@@ -756,6 +771,33 @@ def should_refresh(listing: dict[str, Any]) -> tuple[bool, str]:
     return True, "ok"
 
 
+# The whole stage must finish well inside the nightly job's time limit, whatever the
+# city's data service is doing. 30 minutes by default; VERA_RECORDS_BUDGET_SECONDS overrides.
+DEFAULT_STAGE_BUDGET_SECONDS = 30 * 60
+
+
+def stage_budget_seconds(environ: dict[str, str] | None = None) -> float:
+    import os
+    raw = (os.environ if environ is None else environ).get("VERA_RECORDS_BUDGET_SECONDS", "")
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return float(DEFAULT_STAGE_BUDGET_SECONDS)
+    return value if value > 0 else float(DEFAULT_STAGE_BUDGET_SECONDS)
+
+
+def deferred_reference(listing: dict[str, Any]) -> dict[str, Any]:
+    """A building the stage ran out of time to check. Not a match, and it carries no numbers."""
+    return {
+        "building_address": building_address(listing.get("address_normalized") or listing.get("address_raw")),
+        "lookup_status": "deferred",
+        "lookup_source": "nyc_geosearch_plus_open_data",
+        "lookup_refreshed_at": utc_now_iso(),
+        "parser_version": PARSER_VERSION,
+        "notes": "The record check ran out of time in this sweep. This building is checked on the next one.",
+    }
+
+
 def refresh_record(listing: dict[str, Any], cache: dict[str, Any]) -> dict[str, Any]:
     should_run, reason = should_refresh(listing)
     if not should_run:
@@ -811,8 +853,21 @@ def main() -> int:
     refreshed_rows: list[dict[str, Any]] = []
     log_lines: list[str] = []
     seen_keys: set[str] = set()
+    started = time.monotonic()
+    budget = stage_budget_seconds()
+    deferred = 0
 
-    for row in deduped_rows:
+    for index, row in enumerate(deduped_rows, start=1):
+        if index % 25 == 0:
+            # Progress the log can show, and work a cancelled run does not lose.
+            print(f"[records] {index}/{len(deduped_rows)} listings checked in {int(time.monotonic() - started)}s", flush=True)
+            write_cache(cache)
+        if time.monotonic() - started > budget and should_refresh(row)[0]:
+            # Out of time. This building is left unverified in this edition, which is
+            # honest, and is checked on the next sweep. It is never given numbers.
+            deferred += 1
+            refreshed_rows.append(deferred_reference(row))
+            continue
         try:
             reference = refresh_record(row, cache)
             ref_key = cache_key_for(reference) or f"addr:{canonical_text(reference.get('building_address'))}"
@@ -840,6 +895,10 @@ def main() -> int:
                 }
             )
             log_lines.append(f"{fallback_address}: error={exc}")
+
+    if deferred:
+        print(f"[records] time budget of {int(budget)}s reached: {deferred} building lookups deferred to the next sweep", flush=True)
+        log_lines.append(f"time budget reached: {deferred} lookups deferred")
 
     versioned_path = REFERENCE_ROOT / f"public_records_live_{RUN_STAMP}.json"
     current_path = REFERENCE_ROOT / "current_public_records_live.json"
