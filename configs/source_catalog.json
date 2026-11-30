@@ -345,7 +345,7 @@
       "max_results_per_query": 40,
       "cache_ttl_hours": 24,
       "raw_output_dir": "/Users/davidmarsh/Code/Personal/vera-apartment-search/raw/reddit_nycapartments",
-      "notes": "Anonymous RSS only, and heavily rate-limited: on 2026-08-04 a limit=25 request returned 1 entry and every other NYC subreddit returned 0 from this IP. Yield (~15/sweep) is therefore a floor set by throttling, not by what Reddit holds. Widening to more subreddits is deliberately NOT done until configs/reddit.json exists \u2014 the authenticated API lifts the limit and lets each subreddit's real yield be measured instead of guessed. Adding unverified subreddits now would recreate the green-but-empty source problem fixed earlier the same day.",
+      "notes": "Anonymous RSS only, and heavily rate-limited: on 2026-08-04 a limit=25 request returned 1 entry and every other NYC subreddit returned 0 from this IP. Yield (~15/sweep) is therefore a floor set by throttling, not by what Reddit holds. Widening to more subreddits is deliberately NOT done until configs/reddit.json exists \u2014 the authenticated API lifts the limit and lets each subreddit's real yield be measured instead of guessed. Adding unverified subreddits now would recreate the green-but-empty source problem fixed earlier the same day. 2026-11-30: the cloud sweep now signs in when the repository secrets REDDIT_CLIENT_ID and REDDIT_CLIENT_SECRET exist, and only then also reads the boards in subreddits_signed_in. Without them it behaves exactly as before.",
       "candidate_subreddits_pending_oauth": [
         "NYCapartments",
         "AskNYC",
@@ -355,6 +355,13 @@
         "bushwick",
         "LongIslandCity",
         "Harlem"
+      ],
+      "subreddits_signed_in": [
+        "jerseycity",
+        "Hoboken",
+        "statenisland",
+        "AstoriaQueens",
+        "Brooklyn"
       ]
     },
     {

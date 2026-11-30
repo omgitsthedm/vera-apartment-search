@@ -2501,16 +2501,49 @@ def discover_email_alerts(
     log_lines.append(f"{source_name}: {len(records)} alerted listings ({note})")
 
 
+def reddit_credentials(environ: dict[str, str] | None = None, config_path: Path | None = None) -> dict[str, str] | None:
+    """Reddit's free read-only app credentials, or None when there are none.
+
+    The nightly cloud sweep reads them from the environment (repository secrets
+    REDDIT_CLIENT_ID and REDDIT_CLIENT_SECRET); a local run may use
+    configs/reddit.json instead. A placeholder or half-filled pair is treated
+    as absent, so the sweep falls back to the anonymous feed and never fails.
+    """
+    env = os.environ if environ is None else environ
+    client_id = (env.get("REDDIT_CLIENT_ID") or "").strip()
+    client_secret = (env.get("REDDIT_CLIENT_SECRET") or "").strip()
+    if client_id and client_secret:
+        return {"client_id": client_id, "client_secret": client_secret,
+                "user_agent": (env.get("REDDIT_USER_AGENT") or "vera-rental-record-check/1.0").strip()}
+    path = config_path or (Path(__file__).resolve().parent.parent / "configs" / "reddit.json")
+    try:
+        cfg = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(cfg, dict) or "PASTE" in json.dumps(cfg) or not cfg.get("client_id") or not cfg.get("client_secret"):
+        return None
+    return {"client_id": str(cfg["client_id"]), "client_secret": str(cfg["client_secret"]),
+            "user_agent": str(cfg.get("user_agent") or "vera-rental-record-check/1.0")}
+
+
+def reddit_subreddits(source: dict[str, Any], signed_in: bool) -> list[str]:
+    """The boards to read. Signed out, Reddit throttles the anonymous feed to almost
+    nothing, so only the main board is asked. Signed in, the coverage boards are read too."""
+    base = [str(x) for x in (source.get("subreddits") or ["NYCapartments"])]
+    extra = [str(x) for x in (source.get("subreddits_signed_in") or [])] if signed_in else []
+    out: list[str] = []
+    for name in base + extra:
+        if re.fullmatch(r"[A-Za-z0-9_]{2,21}", name) and name.lower() not in {x.lower() for x in out}:
+            out.append(name)
+    return out
+
+
 def _reddit_oauth_entries(subreddits: list[str], max_per: int) -> list[dict[str, Any]] | None:
     """Authenticated JSON entries when configs/reddit.json is filled; else None."""
     import base64
     import urllib.parse
-    cfg_path = CONFIG_ROOT / "reddit.json" if "CONFIG_ROOT" in globals() else None
-    try:
-        cfg = json.loads((Path(__file__).resolve().parent.parent / "configs" / "reddit.json").read_text())
-    except (OSError, json.JSONDecodeError):
-        return None
-    if "PASTE" in json.dumps(cfg) or not cfg.get("client_secret"):
+    cfg = reddit_credentials()
+    if cfg is None:
         return None
     try:
         auth = base64.b64encode(f"{cfg['client_id']}:{cfg['client_secret']}".encode()).decode()
@@ -2561,7 +2594,7 @@ def discover_reddit_live(
     output_dir = source_output_dir(source)
     ensure_dir(output_dir)
 
-    subreddits = source.get("subreddits") or ["NYCapartments"]
+    subreddits = reddit_subreddits(source, signed_in=reddit_credentials() is not None)
     max_results = int(source.get("max_results_per_query", 40))
     records: list[dict[str, Any]] = []
     seen_ids: set[str] = set()

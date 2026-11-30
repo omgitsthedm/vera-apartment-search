@@ -168,6 +168,9 @@ jobs:
       - name: Full pipeline, cloud mode
         env:
           VERA_CLOUD: "1"
+          # Optional. Reddit's free read-only app. Empty secrets mean the anonymous feed, as before.
+          REDDIT_CLIENT_ID: ${{ secrets.REDDIT_CLIENT_ID }}
+          REDDIT_CLIENT_SECRET: ${{ secrets.REDDIT_CLIENT_SECRET }}
         run: bash scripts/run_daily.sh
       - name: AI-photo pass (probabilistic, HF)
         if: always()
