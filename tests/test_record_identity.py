@@ -17,13 +17,14 @@ class Records(TestCase):
         self.b = dict(self.a, buildingid="805344", housenumber="18", streetname="STUYVESANT OVAL", bin="1000124")
         self.geo = {"bbl":"1009720001", "resolved_housenumber":"18", "resolved_street":"Stuyvesant Oval","resolved_borough":"Manhattan"}
         self.calls = []
-        def request(url, query):
+        def request(url, query, **options):
             self.calls.append((url, query))
             if url == records.DATASETS["buildings"]: return [self.a, self.b]
             if url == records.DATASETS["registrations"]: return []
             return [{"n":"33"}]
         self.enterContext(patch.object(records, "socrata_request", side_effect=request))
         self.enterContext(patch.object(records, "fetch_ownership", return_value={}))
+        records._more_failures.clear()
 
     def test_shared_lot_and_exact_count_queries(self):
         reference = records.live_reference_from_sources({}, self.geo)
@@ -75,7 +76,8 @@ class Records(TestCase):
     # Rows below are real answers from NYC Open Data on 2026-11-30.
     def test_more_records_are_read_as_the_city_writes_them(self):
         D = records.DATASETS
-        def request(url, query):
+        def request(url, query, **options):
+            self.assertEqual(options, records.MORE_REQUEST)   # asked once, with a short wait
             where = query.get("$where", "")
             if url == D["evictions"]: return [{"n": "2"}]
             if url == D["bedbug_filings"]: return [{"infested_dwelling_unit_count": "0", "filing_date": "2026-08-17T00:00:00.000"}]
@@ -108,7 +110,7 @@ class Records(TestCase):
         self.assertNotIn("tax_lien_list_month", shared)
 
     def test_a_failed_source_is_unknown_not_zero_and_never_costs_the_match(self):
-        def request(url, query):
+        def request(url, query, **options):
             if url == records.DATASETS["evictions"]: return [{"n": "0"}]
             raise TimeoutError("city endpoint down")
         with patch.object(records, "socrata_request", side_effect=request):
@@ -118,7 +120,7 @@ class Records(TestCase):
         with patch.object(records, "socrata_request", side_effect=AssertionError("no query may run")):
             self.assertEqual(records.fetch_more_records("1' OR '1'='1", "1000123", "1009720001", True), {})
         seen = []
-        with patch.object(records, "socrata_request", side_effect=lambda url, q: seen.append(q.get("$where", "")) or [{"n": "0"}]):
+        with patch.object(records, "socrata_request", side_effect=lambda url, q, **options: seen.append(q.get("$where", "")) or [{"n": "0"}]):
             records.fetch_more_records("42", "1' OR 1=1", "bad-bbl", True)
         self.assertFalse([w for w in seen if "OR 1=1" in w or "bad-bbl" in w])
 
@@ -137,6 +139,42 @@ class Records(TestCase):
         self.assertFalse(set(more) & set(unmatched))
         import score_listings, inspect
         self.assertFalse([key for key in more if key in inspect.getsource(score_listings)])
+
+
+    def test_a_source_that_is_down_is_left_alone_for_the_rest_of_the_run(self):
+        calls = []
+        def request(url, query, **options):
+            calls.append(url)
+            raise TimeoutError("city endpoint down")
+        with patch.object(records, "socrata_request", side_effect=request):
+            for _ in range(records.MORE_SOURCE_STRIKES + 4):
+                self.assertEqual(records.fetch_more_records("1", "1000123", "1009720001", True), {})
+        # Seven sources (eight requests when all answer): each is tried three times, then never again.
+        self.assertEqual(len(calls), 7 * records.MORE_SOURCE_STRIKES)
+
+    def test_the_stage_stops_at_its_time_budget_and_defers_honestly(self):
+        self.assertEqual(records.stage_budget_seconds({}), records.DEFAULT_STAGE_BUDGET_SECONDS)
+        self.assertEqual(records.stage_budget_seconds({"VERA_RECORDS_BUDGET_SECONDS": "90"}), 90.0)
+        self.assertEqual(records.stage_budget_seconds({"VERA_RECORDS_BUDGET_SECONDS": "-5"}), records.DEFAULT_STAGE_BUDGET_SECONDS)
+        self.assertEqual(records.stage_budget_seconds({"VERA_RECORDS_BUDGET_SECONDS": "soon"}), records.DEFAULT_STAGE_BUDGET_SECONDS)
+        deferred = records.deferred_reference({"address_normalized": "18 Stuyvesant Oval Apt 2"})
+        self.assertEqual(deferred["lookup_status"], "deferred")
+        self.assertFalse({"hpd_open_violations", "record_evidence_version", "bbl", "bin"} & set(deferred))
+        # A deferred row can never be joined to a listing as a building record.
+        index = build_reference_index([dict(deferred, borough_resolved="Manhattan")])
+        self.assertIsNone(reference_for_listing({"borough": "Manhattan", "address_normalized": "18 Stuyvesant Oval"}, index))
+
+    def test_main_defers_what_it_has_no_time_for_and_saves_its_work(self):
+        rows = [{"address_normalized": f"{n} Main St", "cheap_filter_passed": True} for n in range(1, 61)]
+        saved = []
+        with patch.object(records, "load_deduped_rows", return_value=rows), \
+             patch.object(records, "read_cache", return_value={}), \
+             patch.object(records, "write_cache", side_effect=lambda cache: saved.append(1)), \
+             patch.object(records, "write_json"), patch.object(records, "write_text"), patch.object(records, "ensure_dir"), \
+             patch.object(records, "stage_budget_seconds", return_value=-1.0), \
+             patch.object(records, "refresh_record", side_effect=AssertionError("no lookup may start after the budget")):
+            self.assertEqual(records.main(), 0)
+        self.assertGreaterEqual(len(saved), 3)   # every 25 rows, and once at the end
 
 
 if __name__ == "__main__":

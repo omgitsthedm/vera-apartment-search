@@ -133,6 +133,7 @@ jobs:
             state/photo_provenance.json
             state/photo_clone_flags.json
             state/landlord_portfolios.json
+            cache/reference_data/building_intel_cache.json
             state/ai_photo_flags.json
             state/daily_changes
             cache/state/listing_history.json
@@ -253,6 +254,7 @@ jobs:
             state/photo_provenance.json
             state/photo_clone_flags.json
             state/landlord_portfolios.json
+            cache/reference_data/building_intel_cache.json
             state/ai_photo_flags.json
             state/daily_changes
             cache/state/listing_history.json
