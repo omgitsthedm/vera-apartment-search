@@ -15,7 +15,7 @@ name: sanctioned-cloud-sweep
 on:
   workflow_dispatch: {}
   schedule:
-    # 05:30 UTC. NOTE: the Mac's own nightly is 23:00 America/New_York
+    # 05:37 UTC. NOTE: the Mac's own nightly is 23:00 America/New_York
     # (03:00-04:00 UTC depending on DST), so this runs AFTER it, not ahead
     # of it as an earlier comment claimed.
     #
@@ -26,7 +26,8 @@ on:
     # and :30. If it proves chronically late, move to an odd minute
     # (e.g. "37 5 * * *") or trigger from an external scheduler — both are
     # schedule changes and need David's authorization.
-    - cron: "30 5 * * *"
+    # Moved off :30 on 2026-12-01 (David approved): runs were starting 4 to 12 hours late.
+    - cron: "37 5 * * *"
 
 jobs:
   sanctioned:

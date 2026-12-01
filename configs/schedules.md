@@ -32,7 +32,7 @@ publication belongs to the cloud workflow.
 ## Public feed cadence
 
 `.github/workflows/sanctioned-cloud-sweep.yml` is scheduled on GitHub Actions at
-05:30 UTC daily and also supports explicit manual dispatch. GitHub may queue a
+05:37 UTC daily and also supports explicit manual dispatch. GitHub may queue a
 scheduled job after its trigger time. Manual dispatch is a publication action
 and requires current authorization. The workflow:
 

@@ -772,8 +772,21 @@ def should_refresh(listing: dict[str, Any]) -> tuple[bool, str]:
 
 
 # The whole stage must finish well inside the nightly job's time limit, whatever the
-# city's data service is doing. 30 minutes by default; VERA_RECORDS_BUDGET_SECONDS overrides.
-DEFAULT_STAGE_BUDGET_SECONDS = 30 * 60
+# city's data service is doing. 40 minutes by default; VERA_RECORDS_BUDGET_SECONDS overrides.
+DEFAULT_STAGE_BUDGET_SECONDS = 40 * 60
+
+
+def lookup_priority(listing: dict[str, Any]) -> int:
+    """Which listings get the stage's time first. Lower runs sooner.
+
+    Only an address with a building number can be matched to a building, so those go first.
+    When the city's service is slow and the budget runs out, the listings left unchecked are
+    the ones that could not have matched anyway. Order only: no listing is skipped by this.
+    """
+    address = str(listing.get("address_normalized") or listing.get("address_raw") or "").strip()
+    if not should_refresh(listing)[0]:
+        return 2
+    return 0 if re.match(r"^\d+[A-Za-z]?(-\d+)?\s+\S", address) else 1
 
 
 def stage_budget_seconds(environ: dict[str, str] | None = None) -> float:
@@ -856,6 +869,9 @@ def main() -> int:
     started = time.monotonic()
     budget = stage_budget_seconds()
     deferred = 0
+
+    # Stable sort: within each group the listings keep the order they arrived in.
+    deduped_rows = sorted(deduped_rows, key=lookup_priority)
 
     for index, row in enumerate(deduped_rows, start=1):
         if index % 25 == 0:

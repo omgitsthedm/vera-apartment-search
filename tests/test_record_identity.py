@@ -176,6 +176,19 @@ class Records(TestCase):
             self.assertEqual(records.main(), 0)
         self.assertGreaterEqual(len(saved), 3)   # every 25 rows, and once at the end
 
+    def test_matchable_addresses_are_checked_first(self):
+        ok = {"cheap_filter_passed": True}
+        numbered = {**ok, "address_normalized": "224 E 21st St"}
+        queens = {**ok, "address_normalized": "31-10 23rd Ave"}
+        vague = {**ok, "address_normalized": "East 58th Street and 1st Avenue"}
+        filtered = {"address_normalized": "10 Main St"}
+        self.assertEqual(records.lookup_priority(numbered), 0)
+        self.assertEqual(records.lookup_priority(queens), 0)
+        self.assertEqual(records.lookup_priority(vague), 1)
+        self.assertEqual(records.lookup_priority(filtered), 2)
+        ordered = sorted([vague, filtered, numbered, queens], key=records.lookup_priority)
+        self.assertEqual(ordered, [numbered, queens, vague, filtered])   # stable within a group
+
 
 if __name__ == "__main__":
     main()
