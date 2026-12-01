@@ -351,7 +351,7 @@ def extract_square_feet(page: str, body: str, title: str) -> int | None:
 
 
 def extract_image_urls(page: str) -> list[str]:
-    """Up to 6 unique full-size gallery images.
+    """Up to 12 unique full-size gallery images.
 
     Detail pages list every image twice (600x450 full + 50x50c thumb); skip thumbs
     and dedupe by the image id so each photo appears once at full size.
@@ -367,7 +367,7 @@ def extract_image_urls(page: str) -> list[str]:
             continue
         seen_ids.add(image_id)
         full_size.append(url)
-        if len(full_size) >= 6:
+        if len(full_size) >= 12:
             break
     return full_size
 

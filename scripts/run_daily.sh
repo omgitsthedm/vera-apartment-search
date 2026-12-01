@@ -15,10 +15,11 @@ mkdir -p "$ROOT/logs"
   echo "=== VERA daily pipeline starting ==="
   python3 "$ROOT/tests/test_scoring.py" >/dev/null 2>&1 && echo "scoring tests: PASS" || echo "[WARN] scoring tests FAILED — see python3 tests/test_scoring.py"
   python3 "$ROOT/tests/test_mail_ingest.py" >/dev/null 2>&1 && echo "mail-ingest tests: PASS" || echo "[WARN] mail-ingest tests FAILED — see python3 tests/test_mail_ingest.py"
-  python3 "$ROOT/tests/test_public_lens.py" >/dev/null 2>&1 && echo "public-lens tests: PASS" || echo "[WARN] public-lens tests FAILED — see python3 tests/test_public_lens.py"
+  # The two privacy tests stop the run. A feed that cannot prove it is sanitized is not built.
+  python3 "$ROOT/tests/test_public_lens.py" >/dev/null 2>&1 && echo "public-lens tests: PASS" || { echo "[FATAL] public-lens tests FAILED — see python3 tests/test_public_lens.py"; exit 1; }
   python3 "$ROOT/tests/test_source_honesty.py" >/dev/null 2>&1 && echo "source-honesty tests: PASS" || echo "[WARN] source-honesty tests FAILED — see python3 tests/test_source_honesty.py"
   python3 "$ROOT/tests/test_neighborhood_gate.py" >/dev/null 2>&1 && echo "neighbourhood-gate tests: PASS" || echo "[WARN] neighbourhood-gate tests FAILED — see python3 tests/test_neighborhood_gate.py"
-  python3 "$ROOT/tests/test_public_product_boundary.py" >/dev/null 2>&1 && echo "public-product-boundary tests: PASS" || echo "[WARN] public-product-boundary tests FAILED — see python3 tests/test_public_product_boundary.py"
+  python3 "$ROOT/tests/test_public_product_boundary.py" >/dev/null 2>&1 && echo "public-product-boundary tests: PASS" || { echo "[FATAL] public-product-boundary tests FAILED — see python3 tests/test_public_product_boundary.py"; exit 1; }
   echo "TIMESTAMP: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "RUN_ID:    $RUN_ID"
   echo "ROOT:      $ROOT"
