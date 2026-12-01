@@ -2876,6 +2876,53 @@ def parse_openigloo_card(props_raw: str, href: str, fragment: str, query_label: 
     }
 
 
+OI_UNIT_IMAGE_RE = re.compile(
+    r"https://[a-z0-9]+\.cloudfront\.net/unit-images/[A-Za-z0-9_\-/.]+?\.(?:webp|jpe?g|png)", re.I)
+OI_SIZE_ORDER = {"l": 0, "m": 1, "s": 2}
+
+
+def openigloo_unit_photos(page: str, card_image: str, limit: int = 12) -> list[str]:
+    """Every photo of one unit from its own openigloo page, largest size first.
+
+    A search card carries a single small photo. The unit's page lists the rest, mixed in with
+    photos of other units in the building, so only photos that share the card photo's unit
+    folder are kept. Paths look like `unit-images/<building>/<unit>/<photo>/<size>/<file>` or
+    `unit-images/<unit>/<size>/<file>`; size is `s`, `m` or `l`. Returns the card photo alone
+    when the page offers nothing more that provably belongs to this unit.
+    """
+    def parts(url: str) -> tuple[str, str, str] | None:
+        """(unit folder, photo key, size) for one image address."""
+        tail = url.split("/unit-images/", 1)
+        if len(tail) != 2:
+            return None
+        segments = tail[1].split("/")
+        if len(segments) >= 5 and segments[-2] in OI_SIZE_ORDER:      # building/unit/photo/size/file
+            return "/".join(segments[:-3]), segments[-3], segments[-2]
+        if len(segments) == 3 and segments[-2] in OI_SIZE_ORDER:      # unit/size/file
+            return segments[0], segments[-1], segments[-2]
+        return None
+
+    card = parts(card_image)
+    if not card:
+        return [card_image]
+    unit_folder = card[0]
+    host = card_image.split("/unit-images/", 1)[0]
+    best: dict[str, tuple[int, str]] = {}
+    order: list[str] = []
+    for url in OI_UNIT_IMAGE_RE.findall(html.unescape(page)):
+        found = parts(url)
+        if not found or found[0] != unit_folder or not url.startswith(host):
+            continue
+        key, rank = found[1], OI_SIZE_ORDER[found[2]]
+        if key not in best:
+            order.append(key)
+            best[key] = (rank, url)
+        elif rank < best[key][0]:
+            best[key] = (rank, url)
+    photos = [best[key][1] for key in order][:limit]
+    return photos or [card_image]
+
+
 def build_openigloo_searches(source: dict[str, Any], preferences: dict[str, Any]) -> list[dict[str, str]]:
     """openigloo filter URLs: /listings/borough:<b>|nbr:<slug>|price:-<max>.
 
@@ -3020,6 +3067,29 @@ def discover_openigloo_live(
         log_lines.append(f"{source_name}: query '{query_label}' kept {kept_for_query} listings")
 
     records = list(records_by_id.values())
+
+    # A search card carries one small photo. The unit's own page has the rest, so read it once
+    # per listing. Bounded, paced like the searches, and never fatal: a listing whose page
+    # cannot be read simply keeps its one photo.
+    photo_budget = int(source.get("photo_page_budget", 90))
+    photo_pages = 0
+    for record in records:
+        images = record.get("image_urls") or []
+        if photo_pages >= photo_budget or len(images) != 1 or not record.get("url"):
+            continue
+        try:
+            unit_page = read_text_url(record["url"])
+            photo_pages += 1
+            fresh_fetches += 1
+            photos = openigloo_unit_photos(unit_page, images[0])
+            if photos:
+                record["image_urls"] = photos
+                record["image_count"] = len(photos)
+        except Exception as exc:  # noqa: BLE001
+            log_lines.append(f"{source_name}: photos for {record.get('id')} not read ({type(exc).__name__})")
+        time.sleep(request_delay_ms / 1000)
+    if photo_pages:
+        log_lines.append(f"{source_name}: read {photo_pages} unit pages for photos")
     snapshot_payload = {
         "source_name": source_name,
         "captured_at": utc_now_iso(),
