@@ -39,6 +39,7 @@ if str(ENGINE_ROOT) not in sys.path:
     sys.path.insert(0, str(ENGINE_ROOT))
 
 from config.nta_lookup import JERSEY_LABEL, borough_at, jersey_town_at  # noqa: E402
+from config.plain_words import plain_field  # noqa: E402
 from config.record_identity import MORE_RECORD_FIELDS  # noqa: E402
 
 # ── Public schema and sensitive-data guard ────────────────────────────
@@ -470,7 +471,7 @@ def sanitize_listing(entry: Any) -> dict[str, Any]:
     for key in PUBLIC_LISTING_FIELDS:
         if key not in entry:
             continue
-        value = _listing_value(key, entry[key])
+        value = plain_field(key, _listing_value(key, entry[key]))
         if value is not None:
             result[key] = value
     if entry.get("record_evidence_version") != 2 or entry.get("public_record_lookup_status") != "matched":

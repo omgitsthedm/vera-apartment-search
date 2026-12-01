@@ -94,10 +94,44 @@ def snapshot_generated_at(snapshot: dict[str, Any]) -> str:
     return value
 
 
+# A feed this much smaller than the last one is a source failing, not a market changing.
+SHRINK_FLOOR = 0.4
+
+
+def publication_refusal(pool_size: int, previous_pool: int | None, allow_small: bool = False) -> str | None:
+    """Why this edition must not replace the last good one, or None when it may.
+
+    An empty edition is never published: the app would show a market with nothing in it.
+    An edition under 40% of the last one is held back too, unless a person says the drop is
+    real (VERA_ALLOW_SMALL_FEED=1). Holding back costs nothing: the last good feed stays up.
+    """
+    if pool_size <= 0:
+        return "the edition has no listings"
+    if allow_small or not previous_pool or previous_pool <= 0:
+        return None
+    if pool_size < previous_pool * SHRINK_FLOOR:
+        return (f"the edition has {pool_size} listings against {previous_pool} last time, "
+                f"under {int(SHRINK_FLOOR * 100)}% of it")
+    return None
+
+
+def previous_pool_size(path: Path | None) -> int | None:
+    """The pool count in the last published meta.json, when the workflow fetched one."""
+    if not path or not path.exists():
+        return None
+    try:
+        value = json.loads(path.read_text()).get("pool")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="public_feed",
                     help="directory to write the feed into (default: public_feed)")
+    ap.add_argument("--previous-meta", default=None,
+                    help="the last published meta.json, used to refuse a collapsed edition")
     args = ap.parse_args()
 
     out = (ROOT / args.out) if not Path(args.out).is_absolute() else Path(args.out)
@@ -144,6 +178,15 @@ def main() -> int:
             print(f"  - {p}", file=sys.stderr)
         if len(problems) > 20:
             print(f"  ... and {len(problems) - 20} more", file=sys.stderr)
+        return 1
+
+    refusal = publication_refusal(
+        len(public.get("pool") or []),
+        previous_pool_size(Path(args.previous_meta) if args.previous_meta else None),
+        allow_small=os.environ.get("VERA_ALLOW_SMALL_FEED") == "1",
+    )
+    if refusal:
+        print(f"REFUSING TO PUBLISH — {refusal}. The last good feed stays in place.", file=sys.stderr)
         return 1
 
     (out / "public.json").write_text(json.dumps(public) + "\n")

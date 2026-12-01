@@ -105,7 +105,7 @@ m = json.load(open("/tmp/vera_feed_meta.json"))
 print(f"  last cloud publish: {m.get('generated_at')} — {m.get('pool')} listings, {m.get('shortlist')} shortlisted")
 PY
 else
-  echo "  ${Y}no cloud feed published yet${R} — it lands on the next nightly sweep (05:30 UTC)"
+  echo "  ${Y}no cloud feed published yet${R} — it lands on the next nightly sweep (05:37 UTC)"
   echo "  ${D}or run it now: gh workflow run sanctioned-cloud-sweep.yml${R}"
 fi
 echo

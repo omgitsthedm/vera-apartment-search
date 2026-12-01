@@ -5,9 +5,10 @@ name: public-feed-health
 on:
   workflow_dispatch: {}
   schedule:
-    # The cloud sweep is scheduled for 05:30 UTC. This 07:00 UTC check allows
+    # The cloud sweep is scheduled for 05:37 UTC. This 07:23 UTC check allows
     # 90 minutes for its expected run and publishes no data of its own.
-    - cron: "0 7 * * *"
+    # Off the top of the hour for the same reason the sweep moved to :37.
+    - cron: "23 7 * * *"
 
 permissions:
   contents: read

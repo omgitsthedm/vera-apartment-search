@@ -15,7 +15,7 @@ name: sanctioned-cloud-sweep
 on:
   workflow_dispatch: {}
   schedule:
-    # 05:30 UTC. NOTE: the Mac's own nightly is 23:00 America/New_York
+    # 05:37 UTC. NOTE: the Mac's own nightly is 23:00 America/New_York
     # (03:00-04:00 UTC depending on DST), so this runs AFTER it, not ahead
     # of it as an earlier comment claimed.
     #
@@ -26,7 +26,8 @@ on:
     # and :30. If it proves chronically late, move to an odd minute
     # (e.g. "37 5 * * *") or trigger from an external scheduler — both are
     # schedule changes and need David's authorization.
-    - cron: "30 5 * * *"
+    # Moved off :30 on 2026-12-01 (David approved): runs were starting 4 to 12 hours late.
+    - cron: "37 5 * * *"
 
 jobs:
   sanctioned:
@@ -69,6 +70,7 @@ jobs:
     timeout-minutes: 75
     permissions:
       contents: write        # only to force-push the orphan `feed` branch
+      issues: write          # only to open one issue when a sweep fails
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -277,9 +279,22 @@ jobs:
           python3 -c "import json,sys; d=json.load(open('public_feed/archive.json')); print(f'seeded {len(d)} archived day(s)')" \
             || echo "[]" > public_feed/archive.json
 
+      - name: Fetch the last published edition
+        # Two uses: its pool count lets the publisher refuse a collapsed edition, and its
+        # files ride along as `previous/` so there is always one day to roll back to.
+        if: success()
+        run: |
+          mkdir -p previous_feed
+          for name in public.json meta.json; do
+            curl -sfL --max-time 60 -o "previous_feed/$name" \
+              "https://raw.githubusercontent.com/${{ github.repository }}/feed/$name" \
+              || rm -f "previous_feed/$name"
+          done
+          ls -la previous_feed || true
+
       - name: Build the public feed through the canonical privacy lens
         if: success()
-        run: python3 scripts/publish_cloud_feed.py --out public_feed
+        run: python3 scripts/publish_cloud_feed.py --out public_feed --previous-meta previous_feed/meta.json
 
       - name: Push it to the `feed` branch
         if: success()
@@ -296,6 +311,28 @@ jobs:
           # Fight's exact `/vera/data/*` rewrites are their public contract.
           cp public_feed/public.json public_feed/archive.json public_feed/meta.json .
           git add -f public.json archive.json meta.json
+          # Yesterday's edition, kept beside today's. The public routes never read it.
+          if [ -s previous_feed/public.json ] && [ -s previous_feed/meta.json ]; then
+            mkdir -p previous
+            cp previous_feed/public.json previous_feed/meta.json previous/
+            git add -f previous/public.json previous/meta.json
+          fi
           git commit -q -m "$MSG"
           git push -f origin feed-publish:feed
           echo "published -> https://raw.githubusercontent.com/${{ github.repository }}/feed/public.json"
+
+      # Nobody was told when a sweep failed. One open issue is the alarm: GitHub emails the
+      # repository owner, and a second failure adds a comment instead of a second issue.
+      - name: Raise the alarm when the sweep did not publish
+        if: failure() || cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RUN_URL="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          BODY="The nightly sweep did not publish. The last good feed is still in place. Run: $RUN_URL"
+          OPEN="$(gh issue list --repo "${{ github.repository }}" --state open --search "in:title \"VERA sweep did not publish\"" --json number --jq '.[0].number' || true)"
+          if [ -n "$OPEN" ]; then
+            gh issue comment "$OPEN" --repo "${{ github.repository }}" --body "$BODY"
+          else
+            gh issue create --repo "${{ github.repository }}" --title "VERA sweep did not publish" --body "$BODY"
+          fi

@@ -39,3 +39,4 @@ jobs:
           python3 tests/test_public_product_boundary.py
           python3 tests/test_public_feed_health.py
           python3 tests/test_publish_cloud_feed.py
+          python3 tests/test_plain_words.py
