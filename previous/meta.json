@@ -1,0 +1,17 @@
+{
+  "generated_at": "2026-12-03T05:58:31+00:00",
+  "origin": "cloud",
+  "snapshot_source": "latest",
+  "run_id": "cloud-47042973771",
+  "pool": 253,
+  "shortlist": 11,
+  "sources": {
+    "craigslist": 191,
+    "openigloo": 62
+  },
+  "bytes": 1732174,
+  "archive": {
+    "archived": 4,
+    "days": 60
+  }
+}
